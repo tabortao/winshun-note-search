@@ -378,7 +378,7 @@ Json Panel::windowSpec()
     siyuan.push_back(node("input", {{"id", Json(K_SIYUAN_WORKSPACE)},
                                     {"label", Json("工作空间")},
                                     {"description", Json("siyuan.exe 后备用；留空自动探测（workspace.json）")},
-                                    {"placeholder", Json("例如 F:\\SiYuan")},
+                                    {"placeholder", Json("例如 D:\\SiYuan")},
                                     {"value", Json(ns::settingText(settings, K_SIYUAN_WORKSPACE))}}));
     siyuan.push_back(node("input", {{"id", Json(K_SIYUAN_CLI)},
                                     {"label", Json("siyuan.exe")},
