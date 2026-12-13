@@ -562,7 +562,9 @@ ns::Outcome search(const Json& settings, const std::string& keyword, int limit, 
     long long apiTotal = 0;
 
     if (conn.hasBase()) {
-        const int apiTimeout = std::max(400, timeoutMs);
+        // Leave the CLI its share of the budget: the two run one after the
+        // other inside this source's timeout, not side by side.
+        const int apiTimeout = std::max(500, timeoutMs * 3 / 5);
         if (apiSearch(conn, keyword, limit, apiTimeout, apiBlocks, apiTotal, apiFail)) {
             apiAnswered = true;
             if (!apiBlocks.empty()) {

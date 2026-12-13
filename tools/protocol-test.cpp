@@ -25,6 +25,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -32,6 +33,7 @@
 #include <optional>
 #include <regex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -385,6 +387,132 @@ std::string stubArgs()
 {
     return readText(stubLog());
 }
+
+// ---------------------------------------------------------------- a fake kernel
+
+// SiYuan's HTTP side, for the one rule the CLI stub cannot show: when the kernel
+// answers "no hits" for a Chinese keyword, the plugin asks siyuan.exe once
+// before it believes the empty answer.
+struct HttpStub {
+    SOCKET listener = INVALID_SOCKET;
+    int port = 0;
+    std::atomic_bool stop{false};
+    std::thread thread;
+    bool withRows = false;
+
+    ~HttpStub() { close(); }
+
+    bool start(bool rows)
+    {
+        withRows = rows;
+        WSADATA data{};
+        if (::WSAStartup(MAKEWORD(2, 2), &data) != 0)
+            return false;
+        listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listener == INVALID_SOCKET)
+            return false;
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = 0;
+        address.sin_addr.s_addr = ::htonl(0x7F000001); // 127.0.0.1
+        if (::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0)
+            return false;
+        int length = sizeof address;
+        ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length);
+        port = ::ntohs(address.sin_port);
+        if (::listen(listener, 8) != 0)
+            return false;
+        thread = std::thread([this] { loop(); });
+        return true;
+    }
+
+    void loop()
+    {
+        while (!stop.load()) {
+            const SOCKET client = ::accept(listener, nullptr, nullptr);
+            if (client == INVALID_SOCKET)
+                continue;
+            if (stop.load()) {
+                ::closesocket(client);
+                break;
+            }
+            serve(client);
+            ::closesocket(client);
+        }
+    }
+
+    void serve(SOCKET client)
+    {
+        std::string request;
+        char chunk[4096];
+        std::size_t bodyAt = std::string::npos;
+        std::size_t want = 0;
+        for (;;) {
+            const int got = ::recv(client, chunk, sizeof chunk, 0);
+            if (got <= 0)
+                break;
+            request.append(chunk, static_cast<std::size_t>(got));
+            if (bodyAt == std::string::npos) {
+                const std::size_t end = request.find("\r\n\r\n");
+                if (end == std::string::npos)
+                    continue;
+                bodyAt = end + 4;
+                const std::string head = request.substr(0, end);
+                const std::size_t at = head.find("Content-Length:");
+                if (at == std::string::npos) {
+                    const std::size_t lower = head.find("content-length:");
+                    if (lower != std::string::npos) {
+                        try {
+                            want = static_cast<std::size_t>(std::stoi(head.substr(lower + 15)));
+                        } catch (...) {
+                        }
+                    }
+                } else {
+                    try {
+                        want = static_cast<std::size_t>(std::stoi(head.substr(at + 15)));
+                    } catch (...) {
+                    }
+                }
+            }
+            if (bodyAt != std::string::npos && request.size() >= bodyAt + want)
+                break;
+        }
+
+        std::string body = "{\"code\":0,\"msg\":\"\",\"data\":null}";
+        const bool version = request.find("POST /api/system/version") != std::string::npos;
+        const bool notebooks = request.find("POST /api/notebook/lsNotebooks") != std::string::npos;
+        const bool search = request.find("POST /api/search/fullTextSearchBlock") != std::string::npos;
+        if (version) {
+            body = "{\"code\":0,\"msg\":\"\",\"data\":\"3.8.12\"}";
+        } else if (notebooks) {
+            body = "{\"code\":0,\"msg\":\"\",\"data\":{\"notebooks\":[{\"id\":\"box-1\","
+                   "\"name\":\"卡片盒\"}]}}";
+        } else if (search) {
+            body = withRows
+                ? "{\"code\":0,\"msg\":\"\",\"data\":{\"blocks\":[{\"id\":\"20260101000000-ccc333\","
+                  "\"box\":\"box-1\",\"hPath\":\"/内核/条目\",\"fcontent\":\"内核直接给的命中\","
+                  "\"updated\":\"20261201080000\",\"ial\":{\"title\":\"内核文档\"}}],"
+                  "\"matchedBlockCount\":1}}"
+                : "{\"code\":0,\"msg\":\"\",\"data\":{\"blocks\":[],\"matchedBlockCount\":0}}";
+        }
+        const std::string response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+            + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        ::send(client, response.data(), static_cast<int>(response.size()), 0);
+    }
+
+    void close()
+    {
+        stop.store(true);
+        if (listener != INVALID_SOCKET) {
+            ::closesocket(listener);
+            listener = INVALID_SOCKET;
+        }
+        if (thread.joinable())
+            thread.join();
+    }
+
+    std::string base() const { return "http://127.0.0.1:" + std::to_string(port); }
+};
 
 // ---------------------------------------------------------------- settings
 
@@ -823,6 +951,65 @@ static void scenarioSources(const std::wstring& exe)
         check(text.find("项目管理") != std::string::npos, "详情里没有正文");
     }
     run.close();
+}
+
+// 内核直接给出命中：走 API，笔记本名来自 lsNotebooks。
+static void scenarioKernel(const std::wstring& exe)
+{
+    stubModes("ok", "ok", "ok");
+    HttpStub kernel;
+    if (!kernel.start(true)) {
+        check(false, "假内核起不来");
+        return;
+    }
+    Run run;
+    if (!run.up(exe, settings({{"siyuanUrl", Json(kernel.base())}, {"obsidianOn", Json(false)},
+                               {"dinoxOn", Json(false)}}))) {
+        kernel.close();
+        return;
+    }
+    if (run.query("项目管理")) {
+        const Json::Array& items = run.items();
+        check(sourceRows(items) == 1, "内核命中没有变成 1 条结果");
+        if (!items.empty()) {
+            check(items.front()["data"]["backend"].toString() == "api", "内核命中不是走 API");
+            check(itemText(items.front(), "title") == "[思源] 内核直接给的命中", "内核命中的标题不对");
+            check(itemText(items.front(), "subtitle").find("卡片盒") != std::string::npos,
+                  "内核命中的副标题里没有笔记本名（lsNotebooks 没用上）");
+            check(itemText(items.front(), "subtitle").find("2026-12-01 08:00") != std::string::npos,
+                  "内核命中的副标题里没有时间");
+        }
+    }
+    run.close();
+    kernel.close();
+}
+
+// 内核说 0 条、关键词是中文：再用 siyuan.exe 确认一次，不轻信空结果。
+static void scenarioKernelZero(const std::wstring& exe)
+{
+    stubModes("ok", "ok", "ok");
+    HttpStub kernel;
+    if (!kernel.start(false)) {
+        check(false, "假内核起不来");
+        return;
+    }
+    Run run;
+    if (!run.up(exe, settings({{"siyuanUrl", Json(kernel.base())}, {"obsidianOn", Json(false)},
+                               {"dinoxOn", Json(false)}}))) {
+        kernel.close();
+        return;
+    }
+    if (run.query("项目管理")) {
+        const Json::Array& items = run.items();
+        check(sourceRows(items) == 2, "内核空结果之后没有再用命令行确认");
+        for (const Json& item : items) {
+            if (itemText(item, "title").rfind("[", 0) != 0)
+                continue;
+            check(item["data"]["backend"].toString() == "cli", "命令行确认的结果没有标成 cli");
+        }
+    }
+    run.close();
+    kernel.close();
 }
 
 // 一个来源失败：其余照常，末尾有可执行的提示；全部失败：只有提示行。
@@ -1281,6 +1468,8 @@ int main(int argc, char** argv)
     run("protocol", scenarioProtocol, exe);
     run("hint", scenarioHint, exe);
     run("sources", scenarioSources, exe);
+    run("kernel", scenarioKernel, exe);
+    run("kernel-zero", scenarioKernelZero, exe);
     run("partial", scenarioPartial, exe);
     run("disabled", scenarioDisabled, exe);
     run("empty", scenarioEmpty, exe);
