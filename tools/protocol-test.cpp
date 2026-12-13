@@ -1067,6 +1067,41 @@ static void scenarioPartial(const std::wstring& exe)
     run.close();
 }
 
+// Obsidian 说「没有匹配」：这是 0 条，不是失败。CLI 的原话是 `No matches found.`
+// （纯文本、退出码 0），以前会被当成坏输出，列表里多一行「Obsidian 这次没搜成」。
+static void scenarioObsidianNoMatch(const std::wstring& exe)
+{
+    stubModes("ok", "nomatch", "ok");
+    Run run;
+    if (!run.up(exe, settings()))
+        return;
+    if (!run.query("项目管理")) {
+        run.close();
+        return;
+    }
+    const Json::Array& items = run.items();
+    int obsidian = 0, siyuan = 0, dinox = 0;
+    for (const Json& item : items) {
+        const std::string title = itemText(item, "title");
+        if (title.rfind("[思源] ", 0) == 0)
+            ++siyuan;
+        else if (title.rfind("[Obsidian] ", 0) == 0)
+            ++obsidian;
+        else if (title.rfind("[Dinox] ", 0) == 0)
+            ++dinox;
+    }
+    check(obsidian == 0, "Obsidian 无匹配时不该有结果行");
+    check(siyuan == 2 && dinox == 2, "其余两源的结果被 Obsidian 的无匹配影响了");
+    check(!anyTitle(items, "Obsidian 这次没搜成"), "无匹配被当成了失败");
+    check(!anyTitle(items, "已关闭"), "无匹配不该显示成「已关闭」");
+    const std::string args = stubArgs();
+    int calls = 0;
+    for (std::size_t at = 0; (at = args.find("obsidian: ", at)) != std::string::npos; at += 10)
+        ++calls;
+    check(calls == 1, "无匹配时又用 search 重试了一次");
+    run.close();
+}
+
 // 关掉一个来源：只剩另两源，末尾说清「已关闭」。
 static void scenarioDisabled(const std::wstring& exe)
 {
@@ -1470,6 +1505,25 @@ static void scenarioReal(const std::wstring& exe)
     realQuery(exe, "notes学习", "notes学习", "regex", "notes学习", realSettings(), "[Obsidian] ");
 }
 
+// 真机：一个肯定不存在的词。Obsidian CLI 会回 `No matches found.`，那是 0 条，
+// 列表里不该出现「Obsidian 这次没搜成」。
+static void scenarioRealNoMatch(const std::wstring& exe)
+{
+    std::printf("    真机：不存在的词，Obsidian 应报 0 条而不是失败\n");
+    Run run;
+    if (!run.up(exe, realSettings()))
+        return;
+    if (!run.query("qwz笔记不存在xyz")) {
+        run.close();
+        return;
+    }
+    const Json::Array& items = run.items();
+    check(!anyTitle(items, "Obsidian 这次没搜成"), "Obsidian 无匹配时还报了失败");
+    std::printf("      行数 %zu\n", items.size());
+
+    run.close();
+}
+
 // 分别单独关掉三个来源：只剩另两源，末尾有「已关闭」的提示行。
 static void scenarioRealOff(const std::wstring& exe)
 {
@@ -1558,6 +1612,7 @@ int main(int argc, char** argv)
     run("sources", scenarioSources, exe);
     run("kernel", scenarioKernel, exe);
     run("kernel-zero", scenarioKernelZero, exe);
+    run("obsidian-nomatch", scenarioObsidianNoMatch, exe);
     run("partial", scenarioPartial, exe);
     run("disabled", scenarioDisabled, exe);
     run("empty", scenarioEmpty, exe);
@@ -1566,6 +1621,7 @@ int main(int argc, char** argv)
     run("settings-window", scenarioSettingsWindow, exe);
     if (!offline) {
         run("real", scenarioReal, exe);
+        run("real-nomatch", scenarioRealNoMatch, exe);
         run("real-off", scenarioRealOff, exe);
     } else {
         std::printf("  real（本机三源）跳过：--offline\n");

@@ -4,7 +4,7 @@
 // The test writes which answers to give into one JSON file and names it in the
 // environment variable NOTESEARCH_TEST_STUB:
 //
-//     {"siyuan":"ok|empty|junk|fail|slow", "obsidian":…, "dinox":…}
+//     {"siyuan":"ok|empty|junk|fail|slow", "obsidian":"ok|empty|junk|fail|slow|nomatch", "dinox":…}
 //
 // All three sources find their "CLI" through their own setting (siyuanCli /
 // obsidianCli / dinoxCli), so no real note app is needed. Every call is also
@@ -201,6 +201,11 @@ int wmain(int argc, wchar_t** argv)
         }
         if (mode == "empty") {
             say("[]");
+            return 0;
+        }
+        // The real CLI prints this sentence, exit 0, when nothing matches.
+        if (mode == "nomatch") {
+            say("No matches found.\n");
             return 0;
         }
         say(kObsidianRows);

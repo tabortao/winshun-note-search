@@ -272,6 +272,16 @@ bool looksLikeJson(const std::string& text)
     return !trimmed.empty() && (trimmed.front() == '[' || trimmed.front() == '{');
 }
 
+// `search` and `search:context` answer "No matches found." (plain text, exit 0)
+// when nothing matches. That is an answer with zero hits, not a failure — and
+// it comes back before any JSON, so it has to be recognised here.
+bool noMatches(const std::string& text)
+{
+    const std::string lowered = lower(ns::compact(text));
+    return lowered.rfind("no matches", 0) == 0 || lowered.rfind("no results", 0) == 0
+        || lowered.rfind("nothing found", 0) == 0;
+}
+
 std::string failureText(const Answer& answer)
 {
     const std::string out = ns::compact(ns::trim(answer.out));
@@ -448,6 +458,16 @@ ns::Outcome search(const Json& settings, const std::string& keyword, int limit, 
     if (looksLikeJson(text))
         rows = parseSearch(text);
 
+    if (noMatches(text)) {
+        // "No matches found." — zero hits, nothing to try again.
+        out.ok = true;
+        out.backend = "cli";
+        out.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - started)
+                     .count();
+        return out;
+    }
+
     if (!looksLikeJson(text) || text.empty()) {
         // Older CLIs know `search` only, and a broken setup prints a sentence
         // instead of JSON. Try the plain command once before calling it an error.
@@ -458,6 +478,13 @@ ns::Outcome search(const Json& settings, const std::string& keyword, int limit, 
             text = ns::trim(plain.out);
             rows = parseSearch(text);
             contextForm = false;
+        } else if (plain.ran && noMatches(ns::trim(plain.out))) {
+            out.ok = true;
+            out.backend = "cli";
+            out.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now() - started)
+                         .count();
+            return out;
         } else {
             out.ok = false;
             const std::string detail = failureText(answer);
