@@ -1,0 +1,1301 @@
+// protocol-test.cpp — runs the plugin the way Win顺 runs it.
+//
+// Win顺 starts a resident plugin's exe and speaks JSON-RPC 2.0 over its
+// stdin/stdout. This tool does the same (one process per scenario), so the
+// plugin can be checked without the launcher: the manifest, the three sources,
+// the merge, the error rows, actions, details and the settings window.
+//
+//     protocol-test.exe <plugin folder> [--offline] [<scenario> …]
+//
+// The three sources are reached through stub-cli.exe (siyuanCli / obsidianCli /
+// dinoxCli settings), which answers with canned JSON, so `--offline` needs no
+// note app at all and runs on CI. `real` is the only scenario that talks to
+// this machine's SiYuan, Obsidian and Dinox, and `--offline` skips it.
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+// common.h first: it pulls in <winsock2.h> before anything brings in the old
+// <winsock.h> (which would collide).
+#include "common.h"
+#include "merge.h"
+#include "winshun.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <regex>
+#include <string>
+#include <vector>
+
+namespace {
+
+using winshun::Json;
+
+struct Host {
+    PROCESS_INFORMATION process{};
+    HANDLE toChild = nullptr;
+    HANDLE fromChild = nullptr;
+    HANDLE fromErr = nullptr;
+    std::string buffer;
+    std::string err;
+    long long nextId = 1;
+    Json::Array tools;
+    Json::Array notifications;
+
+    ~Host() { kill(); }
+
+    bool start(const std::wstring& exe)
+    {
+        SECURITY_ATTRIBUTES inherit{};
+        inherit.nLength = sizeof inherit;
+        inherit.bInheritHandle = TRUE;
+
+        HANDLE inRead = nullptr, inWrite = nullptr, outRead = nullptr, outWrite = nullptr, errRead = nullptr,
+               errWrite = nullptr;
+        if (!::CreatePipe(&inRead, &inWrite, &inherit, 0) || !::CreatePipe(&outRead, &outWrite, &inherit, 0)
+            || !::CreatePipe(&errRead, &errWrite, &inherit, 0))
+            return false;
+        ::SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
+        ::SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+        ::SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
+
+        STARTUPINFOW startup{};
+        startup.cb = sizeof startup;
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = inRead;
+        startup.hStdOutput = outWrite;
+        startup.hStdError = errWrite;
+
+        std::wstring command = L"\"" + exe + L"\"";
+        std::vector<wchar_t> writable(command.begin(), command.end());
+        writable.push_back(L'\0');
+        const BOOL ok = ::CreateProcessW(exe.c_str(), writable.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                                         nullptr, nullptr, &startup, &process);
+        ::CloseHandle(inRead);
+        ::CloseHandle(outWrite);
+        ::CloseHandle(errWrite);
+        if (!ok) {
+            ::CloseHandle(inWrite);
+            ::CloseHandle(outRead);
+            ::CloseHandle(errRead);
+            return false;
+        }
+        toChild = inWrite;
+        fromChild = outRead;
+        fromErr = errRead;
+        return true;
+    }
+
+    void kill()
+    {
+        if (process.hProcess) {
+            ::TerminateProcess(process.hProcess, 0);
+            ::WaitForSingleObject(process.hProcess, 2000);
+            ::CloseHandle(process.hProcess);
+            ::CloseHandle(process.hThread);
+            process = {};
+        }
+        for (HANDLE* handle : {&toChild, &fromChild, &fromErr}) {
+            if (*handle) {
+                ::CloseHandle(*handle);
+                *handle = nullptr;
+            }
+        }
+    }
+
+    void pump()
+    {
+        for (auto [pipe, sink] : {std::pair<HANDLE, std::string*>{fromChild, &buffer},
+                                  std::pair<HANDLE, std::string*>{fromErr, &err}}) {
+            DWORD available = 0;
+            while (pipe && ::PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) && available > 0) {
+                char chunk[8192];
+                DWORD got = 0;
+                const DWORD want = available < sizeof chunk ? available : static_cast<DWORD>(sizeof chunk);
+                if (!::ReadFile(pipe, chunk, want, &got, nullptr) || got == 0)
+                    break;
+                sink->append(chunk, got);
+            }
+        }
+    }
+
+    bool send(const std::string& line)
+    {
+        const std::string text = line + "\n";
+        DWORD moved = 0;
+        return ::WriteFile(toChild, text.data(), static_cast<DWORD>(text.size()), &moved, nullptr)
+            && moved == text.size();
+    }
+
+    std::optional<std::string> readLine(int timeoutMs)
+    {
+        const auto started = std::chrono::steady_clock::now();
+        for (;;) {
+            if (const std::size_t nl = buffer.find('\n'); nl != std::string::npos) {
+                std::string line = buffer.substr(0, nl);
+                buffer.erase(0, nl + 1);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                return line;
+            }
+            pump();
+            if (::WaitForSingleObject(process.hProcess, 0) == WAIT_OBJECT_0) {
+                pump();
+                if (buffer.empty())
+                    return std::nullopt;
+            }
+            const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - started)
+                                    .count();
+            if (waited > timeoutMs)
+                return std::nullopt;
+            ::Sleep(5);
+        }
+    }
+
+    std::optional<Json> call(const std::string& method, const Json& params, int timeoutMs)
+    {
+        const long long id = nextId++;
+        Json request(Json::Object {
+            {"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}});
+        if (!send(request.dump()))
+            return std::nullopt;
+        for (;;) {
+            const auto line = readLine(timeoutMs);
+            if (!line)
+                return std::nullopt;
+            const auto message = Json::parse(*line);
+            if (!message || !message->isObject())
+                continue;
+            if (message->has("method")) {
+                answerTool(*message);
+                continue;
+            }
+            if ((*message)["id"].toInt(-1) != id)
+                continue;
+            if (message->has("error"))
+                return Json(Json::Object {{"error", (*message)["error"]}});
+            return (*message)["result"];
+        }
+    }
+
+    void answerTool(const Json& message)
+    {
+        const std::string method = message["method"].toString();
+        const Json& params = message["params"];
+        if (method == "winshun/tool") {
+            tools.push_back(Json(Json::Object {
+                {"name", params["name"].toString()}, {"arguments", params["arguments"]}}));
+            if (message.has("id")) {
+                Json reply(Json::Object {
+                    {"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", Json(Json::Object {})}});
+                send(reply.dump());
+            }
+            return;
+        }
+        notifications.push_back(Json(Json::Object {{"method", method}, {"params", params}}));
+    }
+
+    bool waitTool(const std::string& name, Json& arguments, int timeoutMs, std::size_t from = 0)
+    {
+        const auto started = std::chrono::steady_clock::now();
+        std::size_t seen = from;
+        for (;;) {
+            while (seen < tools.size()) {
+                const Json& tool = tools[seen++];
+                if (tool["name"].toString() == name) {
+                    arguments = tool["arguments"];
+                    return true;
+                }
+            }
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started).count() > timeoutMs)
+                return false;
+            const auto line = readLine(200);
+            if (!line)
+                continue;
+            const auto message = Json::parse(*line);
+            if (message && message->isObject() && message->has("method"))
+                answerTool(*message);
+        }
+    }
+
+    bool waitNotification(const std::string& method, Json& params, int timeoutMs, std::size_t from = 0)
+    {
+        const auto started = std::chrono::steady_clock::now();
+        std::size_t seen = from;
+        for (;;) {
+            while (seen < notifications.size()) {
+                const Json& note = notifications[seen++];
+                if (note["method"].toString() == method) {
+                    params = note["params"];
+                    return true;
+                }
+            }
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started).count() > timeoutMs)
+                return false;
+            const auto line = readLine(200);
+            if (!line)
+                continue;
+            const auto message = Json::parse(*line);
+            if (message && message->isObject() && message->has("method"))
+                answerTool(*message);
+        }
+    }
+
+    void event(const std::string& type, const std::string& id, const Json& values)
+    {
+        Json::Object params;
+        params["windowId"] = Json("main");
+        params["type"] = Json(type);
+        if (!id.empty())
+            params["id"] = Json(id);
+        if (values.isObject())
+            params["values"] = values;
+        send(Json(Json::Object {
+            {"jsonrpc", "2.0"}, {"method", "ui/event"}, {"params", Json(std::move(params))}})
+                 .dump());
+    }
+};
+
+int failures = 0;
+
+void check(bool ok, const std::string& what)
+{
+    if (ok)
+        return;
+    ++failures;
+    std::printf("      · %s\n", what.c_str());
+}
+
+std::string itemText(const Json& item, const char* key)
+{
+    return item[key].toString();
+}
+
+bool anyTitle(const Json::Array& items, const std::string& needle)
+{
+    for (const Json& item : items) {
+        if (itemText(item, "title").find(needle) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+bool anySubtitle(const Json::Array& items, const std::string& needle)
+{
+    for (const Json& item : items) {
+        if (itemText(item, "subtitle").find(needle) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+int validRows(const Json::Array& items)
+{
+    int count = 0;
+    for (const Json& item : items) {
+        if (!item.has("valid") || item["valid"].toBool())
+            ++count;
+    }
+    return count;
+}
+
+// Real hits: every hit's title starts with a source tag ("[思源] …").
+int sourceRows(const Json::Array& items)
+{
+    int count = 0;
+    for (const Json& item : items) {
+        if (itemText(item, "title").rfind("[", 0) == 0)
+            ++count;
+    }
+    return count;
+}
+
+// ---------------------------------------------------------------- the stub
+
+std::wstring tempDir()
+{
+    wchar_t buffer[MAX_PATH] = {};
+    const DWORD n = ::GetTempPathW(MAX_PATH, buffer);
+    const std::wstring base = n > 0 ? std::wstring(buffer, n) : std::wstring(L"C:\\Windows\\Temp\\");
+    std::wstring dir = base + L"winshun-note-search-test";
+    ::CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
+
+std::wstring ownDir()
+{
+    wchar_t exe[MAX_PATH] = {};
+    const DWORD n = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const std::wstring path(exe, n > 0 ? n : 0);
+    const std::size_t slash = path.find_last_of(L'\\');
+    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash + 1);
+}
+
+bool writeFile(const std::wstring& path, const std::string& text)
+{
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out)
+        return false;
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return out.good();
+}
+
+std::string readText(const std::wstring& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return {};
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::wstring stubExe()
+{
+    return ownDir() + L"stub-cli.exe";
+}
+
+std::wstring stubFile()
+{
+    return tempDir() + L"\\stub.json";
+}
+
+std::wstring stubLog()
+{
+    return stubFile() + L".args.txt";
+}
+
+// {"siyuan":"ok","obsidian":"ok","dinox":"ok"}
+void stubModes(const std::string& siyuan, const std::string& obsidian, const std::string& dinox)
+{
+    const Json modes(Json::Object {{"siyuan", Json(siyuan)}, {"obsidian", Json(obsidian)}, {"dinox", Json(dinox)}});
+    writeFile(stubFile(), modes.dump());
+    ::DeleteFileW(stubLog().c_str());
+}
+
+std::string stubArgs()
+{
+    return readText(stubLog());
+}
+
+// ---------------------------------------------------------------- settings
+
+Json settings(std::initializer_list<std::pair<std::string, Json>> overrides = {})
+{
+    const std::string stub = winshun::utf8(stubExe());
+    Json value(Json::Object {
+        {"siyuanOn", Json(true)},
+        {"siyuanUrl", Json("http://127.0.0.1:1")}, // nothing listens there: the API path fails fast
+        {"siyuanToken", Json("test-token")},
+        {"siyuanWorkspace", Json(winshun::utf8(tempDir()))},
+        {"siyuanCli", Json(stub)},
+        {"obsidianOn", Json(true)},
+        {"obsidianVault", Json("TestVault")},
+        {"obsidianCli", Json(stub)},
+        {"obsidianOutput", Json("auto")},
+        {"dinoxOn", Json(true)},
+        {"dinoxApp", Json("")},
+        {"dinoxCli", Json(stub)},
+        {"dinoxNode", Json("")},
+        {"maxResults", Json(20)},
+        {"sourceTimeoutMs", Json(2500)},
+    });
+    for (const auto& [key, item] : overrides)
+        value.set(key, item);
+    return value;
+}
+
+// ---------------------------------------------------------------- one run
+
+struct Run {
+    Host host;
+    Json result;
+
+    bool up(const std::wstring& exe, const Json& settingsValue)
+    {
+        if (!host.start(exe)) {
+            check(false, "起不来进程");
+            return false;
+        }
+        Json params(Json::Object {
+            {"protocolVersion", "1"},
+            {"winshun", "0.90.0"},
+            {"pluginDir", "."},
+            {"dataDir", "."},
+            {"locale", "zh"},
+            {"theme", "light"},
+            {"settings", settingsValue},
+            {"capabilities", Json(Json::Object {{"details", true}, {"hostUi", true}})},
+        });
+        const auto answer = host.call("initialize", params, 8000);
+        check(answer.has_value(), "initialize 没有回答");
+        if (answer)
+            result = *answer;
+        return answer.has_value();
+    }
+
+    bool query(const std::string& text, const std::string& trigger = "keyword", const std::string& raw = {},
+               int limit = 200, const std::string& kw = "bjss")
+    {
+        Json params(Json::Object {
+            {"queryId", 1},
+            {"command", "notes"},
+            {"trigger", trigger},
+            {"keyword", trigger == "keyword" ? kw : ""},
+            {"text", text},
+            {"raw", raw.empty() ? text : raw},
+            {"limit", limit},
+        });
+        const auto started = std::chrono::steady_clock::now();
+        const auto answer = host.call("query", params, 15000);
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - started)
+                                 .count();
+        if (!answer) {
+            check(false, "query 没有回答");
+            return false;
+        }
+        result = *answer;
+        std::printf("      %.0f ms，%d 条\n", static_cast<double>(ms),
+                    static_cast<int>(result["items"].toArray().size()));
+        return true;
+    }
+
+    const Json::Array& items() const { return result["items"].toArray(); }
+
+    Json action(const Json& item, const std::string& verb)
+    {
+        const auto answer = host.call("action",
+                                      Json(Json::Object {
+                                          {"command", "notes"}, {"action", verb}, {"text", "bjss 项目管理"},
+                                          {"item", item}}),
+                                      8000);
+        check(answer.has_value(), "action 没有回答");
+        return answer ? *answer : Json(Json::Object {});
+    }
+
+    bool close()
+    {
+        const auto answer = host.call("shutdown", Json(Json::Object {}), 3000);
+        check(answer.has_value(), "shutdown 没有回答");
+        const DWORD waited = ::WaitForSingleObject(host.process.hProcess, 3000);
+        check(waited == WAIT_OBJECT_0, "shutdown 之后进程没有退出");
+        DWORD code = 1;
+        ::GetExitCodeProcess(host.process.hProcess, &code);
+        check(code == 0, "退出码不是 0");
+        return failures == 0;
+    }
+};
+
+Json manifestOf(const std::wstring& exe)
+{
+    const std::wstring folder = exe.substr(0, exe.find_last_of(L"\\/"));
+    const auto manifest = Json::parse(readText(folder + L"\\plugin.json"));
+    check(manifest.has_value(), "plugin.json 读不到或不是 JSON");
+    return manifest ? *manifest : Json(Json::Object {});
+}
+
+bool hasPermission(const Json& manifest, const char* name)
+{
+    for (const Json& permission : manifest["permissions"].toArray()) {
+        if (permission.isString() && permission.toString() == name)
+            return true;
+    }
+    return false;
+}
+
+bool hasFileReads(const Json& manifest)
+{
+    for (const Json& permission : manifest["permissions"].toArray()) {
+        if (permission.isObject() && permission.has("files:read"))
+            return true;
+    }
+    return false;
+}
+
+Json settingValue(const Json& manifest, const char* key)
+{
+    for (const Json& setting : manifest["settings"].toArray()) {
+        if (setting["key"].toString() == key)
+            return setting;
+    }
+    return Json();
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- scenarios
+
+static void scenarioManifest(const std::wstring& exe)
+{
+    const Json manifest = manifestOf(exe);
+    if (!manifest.isObject())
+        return;
+    check(manifest["id"].toString() == "tabortao.note-search", "id 不是 tabortao.note-search");
+    check(manifest["version"].toString() == "0.1.0", "version 不是 0.1.0");
+    check(manifest["author"].toString() == "tabortao", "author 不是 tabortao");
+    check(manifest["license"].toString() == "MIT", "license 不是 MIT");
+    check(manifest["homepage"].toString() == "https://github.com/tabortao/winshun-note-search", "homepage 不对");
+    check(manifest["settingsWindow"].toBool(), "没有开 settingsWindow");
+    check(manifest["runtime"]["mode"].toString() == "resident", "runtime.mode 不是 resident");
+    check(manifest["runtime"]["program"].toString() == "note-search.exe", "runtime.program 不对");
+    check(manifest["runtime"]["sandbox"].toString() == "normal", "sandbox 不是 normal");
+    check(!manifest["runtime"].has("qt"), "写了 runtime.qt（这个插件不共享宿主 Qt）");
+
+    const std::wstring folder = exe.substr(0, exe.find_last_of(L"\\/"));
+    const std::string icon = manifest["icon"].toString();
+    check(!icon.empty() && icon.find(".svg") == std::string::npos, "icon 缺失或者是 SVG");
+    check(::GetFileAttributesW((folder + L"\\" + winshun::wide(icon)).c_str()) != INVALID_FILE_ATTRIBUTES,
+          "icon 文件不在插件文件夹里");
+    check(::GetFileAttributesW((folder + L"\\README.md").c_str()) != INVALID_FILE_ATTRIBUTES,
+          "插件文件夹里没有 README.md（官方 check 要求）");
+    check(::GetFileAttributesW((folder + L"\\note-search.exe").c_str()) != INVALID_FILE_ATTRIBUTES,
+          "插件文件夹里没有 note-search.exe");
+
+    check(hasPermission(manifest, "network"), "权限里没有 network（思源内核 API 是本机 HTTP）");
+    check(hasPermission(manifest, "processes"), "权限里没有 processes（三条 CLI、打开三家的链接都要它）");
+    check(hasPermission(manifest, "ui"), "权限里没有 ui（设置窗口要它）");
+    check(hasFileReads(manifest), "权限里没有 files:read");
+
+    const Json::Array declared = manifest["settings"].toArray();
+    check(declared.size() == 15, "设置项不是 15 个");
+    const char* wantedKeys[] = {"siyuanOn", "siyuanUrl", "siyuanToken", "siyuanWorkspace", "siyuanCli",
+                                "obsidianOn", "obsidianVault", "obsidianCli", "obsidianOutput",
+                                "dinoxOn", "dinoxApp", "dinoxCli", "dinoxNode", "maxResults",
+                                "sourceTimeoutMs"};
+    for (const char* key : wantedKeys) {
+        const Json setting = settingValue(manifest, key);
+        check(setting.isObject(), std::string("设置里没有 ") + key);
+        if (setting.isObject())
+            check(setting["type"].toString() != "password",
+                  std::string(key) + " 是 password，宿主不会把值写回");
+    }
+    check(settingValue(manifest, "maxResults")["default"].toInt(0) == 20, "maxResults 默认不是 20");
+    check(settingValue(manifest, "sourceTimeoutMs")["default"].toInt(0) == 2500, "单源超时默认不是 2500");
+    for (const char* key : {"siyuanOn", "obsidianOn", "dinoxOn"})
+        check(settingValue(manifest, key)["default"].toBool(false), std::string(key) + " 默认不是开");
+
+    const Json::Array commands = manifest["commands"].toArray();
+    check(commands.size() == 1, "命令不是 1 个");
+    if (commands.empty())
+        return;
+    const Json& command = commands.front();
+    check(command["id"].toString() == "notes", "命令 id 不是 notes");
+    std::vector<std::string> keywords;
+    for (const Json& keyword : command["keyword"].toArray())
+        keywords.push_back(keyword.toString());
+    check(std::find(keywords.begin(), keywords.end(), "bjss") != keywords.end(), "关键字里没有 bjss");
+    check(std::find(keywords.begin(), keywords.end(), "biji") != keywords.end(), "关键字里没有 biji");
+    check(std::find(keywords.begin(), keywords.end(), "notes") != keywords.end(), "关键字里没有 notes");
+    check(std::find(keywords.begin(), keywords.end(), "note") == keywords.end(),
+          "关键字里有 note（和 888bik.obsidian-quicknote 撞了）");
+    bool open = false, copy = false, copyref = false, gear = false;
+    for (const Json& action : command["actions"].toArray()) {
+        const std::string id = action["id"].toString();
+        if (id == "open")
+            open = true;
+        else if (id == "copy")
+            copy = true;
+        else if (id == "copyref")
+            copyref = true;
+        else if (id == "settings")
+            gear = true;
+    }
+    check(open && copy && copyref, "清单缺 open / copy / copyref 动作");
+    check(gear, "清单缺 settings 动作");
+    check(!command["ai"]["description"].toString().empty(), "命令没有 ai.description");
+    check(command["cache"]["seconds"].toInt(0) > 0, "没有 cache.seconds");
+}
+
+// 触发词：bjss / biji / notes 三种写法；notebook、notes、note 等不该触发。
+static void scenarioTriggers(const std::wstring& exe)
+{
+    const Json manifest = manifestOf(exe);
+    if (!manifest.isObject() || manifest["commands"].toArray().empty())
+        return;
+    struct Rule {
+        std::wregex regex;
+        int min;
+        int max;
+    };
+    std::vector<Rule> rules;
+    for (const Json& trigger : manifest["commands"].toArray().front()["triggers"].toArray()) {
+        const std::string source = trigger["regex"].toString();
+        if (source.empty())
+            continue;
+        try {
+            rules.push_back({std::wregex(winshun::wide(source)), static_cast<int>(trigger["minLength"].toInt(0)),
+                             static_cast<int>(trigger["maxLength"].toInt(1000))});
+        } catch (const std::regex_error&) {
+            check(false, "正则编译不了：" + source);
+        }
+    }
+    check(rules.size() == 3, "正则触发不是三条（bjss / biji / notes 各一条）");
+    auto hits = [&rules](const std::wstring& text) {
+        for (const Rule& rule : rules) {
+            const int length = static_cast<int>(text.size());
+            if (length < rule.min || length > rule.max)
+                continue;
+            if (std::regex_match(text, rule.regex))
+                return true;
+        }
+        return false;
+    };
+    // 正例：空格、冒号、紧跟中文三种写法
+    check(hits(L"bjss 项目管理"), "bjss 项目管理 不触发");
+    check(hits(L"bjss项目管理"), "bjss项目管理 不触发");
+    check(hits(L"bjss:项目管理"), "bjss:项目管理 不触发");
+    check(hits(L"biji 项目管理"), "biji 项目管理 不触发");
+    check(hits(L"biji项目管理"), "biji项目管理 不触发");
+    check(hits(L"notes 项目管理"), "notes 项目管理 不触发");
+    check(hits(L"notes项目管理"), "notes项目管理 不触发");
+    check(hits(L"notes:项目管理"), "notes:项目管理 不触发");
+    check(hits(L"bjss PM plan"), "bjss PM plan 不触发");
+    // 反例：长的、紧贴字母的、单独的
+    check(!hits(L"notebook"), "notebook 误触发");
+    check(!hits(L"notes"), "单独的 notes 触发了（应该只给提示行）");
+    check(!hits(L"notepad"), "notepad 误触发");
+    check(!hits(L"notenote"), "notenote 误触发");
+    check(!hits(L"note"), "note 误触发（那是别的插件的关键字）");
+    check(!hits(L"noteapi"), "noteapi 误触发");
+    check(!hits(L"noteapi项目管理"), "noteapi项目管理 误触发");
+    check(!hits(L"notesapi"), "notesapi 误触发");
+    check(!hits(L"notesx"), "notesx 误触发");
+    check(!hits(L"bjss"), "单独的 bjss 触发了（应该只给提示行）");
+    check(!hits(L"bjssx"), "bjssx 误触发");
+    check(!hits(L"bjssx项目管理"), "bjssx项目管理 误触发");
+    check(!hits(L"bijix"), "bijix 误触发");
+    check(!hits(L"notebook项目管理"), "notebook项目管理 误触发");
+    check(!hits(L"x bjss 项目管理"), "x bjss 项目管理 误触发");
+}
+
+// 文本处理：plain（去标记/实体）/ head（按字符边界截断）/ when / utcToLocal / hasCjk。
+static void scenarioText(const std::wstring&)
+{
+    check(ns::trim("  a  ") == "a", "trim 不对");
+    check(ns::compact("a" "\n" "\n" " b" "\t" "c") == "a b c", "compact 没有把换行和连续空格并成一个空格");
+    check(ns::plain("项目<mark>管理</mark> 第一步") == "项目管理 第一步", "plain 没有去掉 <mark>");
+    check(ns::plain("A &amp; B &#20320;") == "A & B 你", "plain 没有还原实体");
+    check(ns::head("中文字符串", 2) == "中文…", "head 没有按字符边界截断");
+    check(ns::head("abc", 10) == "abc", "head 把短字符串截了");
+    check(ns::when("20261210093000") == "2026-12-10 09:30", "when 没把思源的时间串转成日期");
+    check(ns::when("nope").empty(), "when 把认不出的时间串显示坏了");
+    const std::string local = ns::utcToLocal("2026-07-14 05:19:33.919Z");
+    check(local.size() == 16 && local[4] == '-' && local[10] == ' ' && local[13] == ':',
+          "utcToLocal 的格式不是 YYYY-MM-DD HH:MM");
+    check(ns::utcToLocal("").empty(), "utcToLocal 把空串变成了时间");
+    check(ns::hasCjk("项目管理") && !ns::hasCjk("project"), "hasCjk 认错了");
+    check(ns::fileTimeLocal(0).empty() || true, "fileTimeLocal 崩了");
+}
+
+// 合并：按来源分组（思源 → Obsidian → Dinox）、组内按时间倒序、标题+路径去重、最后按条数裁剪。
+static void scenarioMerge(const std::wstring&)
+{
+    auto hit = [](const char* source, const char* title, const char* path, const char* time) {
+        ns::Hit value;
+        value.source = source;
+        value.id = std::string(source) + ":" + title;
+        value.title = title;
+        value.path = path;
+        value.sortKey = time;
+        value.updated = time;
+        return value;
+    };
+    ns::Outcome siyuan;
+    siyuan.source = ns::SIYUAN;
+    siyuan.ok = true;
+    siyuan.hits = {hit(ns::SIYUAN, "共享标题", "/工作/共享", "2026-12-10 09:30"),
+                   hit(ns::SIYUAN, "旧笔记", "/读书/旧", "2025-01-01 08:00")};
+    ns::Outcome obsidian;
+    obsidian.source = ns::OBSIDIAN;
+    obsidian.ok = true;
+    obsidian.hits = {hit(ns::OBSIDIAN, "共享标题", "/工作/共享", "2026-12-11 10:00"),
+                     hit(ns::OBSIDIAN, "计划", "notes/Plan.md", "2026-12-12 11:00"),
+                     hit(ns::OBSIDIAN, "没有时间", "notes/NoTime.md", "")};
+    ns::Outcome dinox;
+    dinox.source = ns::DINOX;
+    dinox.ok = true;
+    dinox.hits = {hit(ns::DINOX, "Dinox 笔记", "Projects", "2026-12-09 08:00")};
+
+    const std::vector<ns::Hit> rows = ns::merge({siyuan, obsidian, dinox}, 100);
+    check(rows.size() == 5, "去重后不是 5 条（期望 2+3+1 里去掉 1 条重复）");
+    if (rows.size() >= 5) {
+        check(rows[0].source == ns::SIYUAN && rows[1].source == ns::SIYUAN, "思源没有排在前面");
+        check(rows[0].title == "共享标题" && rows[1].title == "旧笔记", "思源组内没有按时间倒序");
+        check(rows[2].source == ns::OBSIDIAN && rows[2].title == "计划", "Obsidian 组内没按时间倒序");
+        check(rows[3].source == ns::OBSIDIAN && rows[3].title == "没有时间", "没有时间的条目没有排在组内最后");
+        check(rows[4].source == ns::DINOX, "Dinox 没有排在最后");
+    }
+    const std::vector<ns::Hit> cut = ns::merge({siyuan, obsidian, dinox}, 3);
+    check(cut.size() == 3, "maxResults 没有裁到 3 条");
+
+    // 关掉的来源不出现
+    obsidian.enabled = false;
+    const std::vector<ns::Hit> noObsidian = ns::merge({siyuan, obsidian, dinox}, 100);
+    for (const ns::Hit& row : noObsidian)
+        check(row.source != ns::OBSIDIAN, "关掉 Obsidian 之后还有它的行");
+}
+
+static void scenarioProtocol(const std::wstring& exe)
+{
+    Run run;
+    if (!run.up(exe, settings()))
+        return;
+    check(run.result["protocolVersion"].toString() == "1", "initialize 没有回报 protocolVersion 1");
+    check(run.result["name"].toString() == "笔记三源搜索", "initialize 的 name 不对");
+    run.close();
+}
+
+static void scenarioHint(const std::wstring& exe)
+{
+    Run run;
+    if (!run.up(exe, settings()))
+        return;
+    if (!run.query("", "keyword", "", 200, "bjss"))
+        return;
+    check(run.items().size() == 1, "空关键词不该有多行");
+    if (!run.items().empty()) {
+        check(run.items().front()["valid"].toBool(true) == false, "空关键词的提示行不是 valid:false");
+        check(anyTitle(run.items(), "先打关键词"), "没有「先打关键词」的提示");
+    }
+    run.close();
+}
+
+// 三个来源都正常：六条结果，按 思源 → Obsidian → Dinox 分组，参数传对了。
+static void scenarioSources(const std::wstring& exe)
+{
+    stubModes("ok", "ok", "ok");
+    Run run;
+    if (!run.up(exe, settings()))
+        return;
+    const std::string keyword = "项目管理";
+    if (!run.query(keyword, "keyword"))
+        return;
+    const Json::Array& items = run.items();
+    for (const Json& item : items)
+        std::printf("      %s | %s\n", itemText(item, "title").c_str(), itemText(item, "subtitle").c_str());
+    check(sourceRows(items) == 6, "结果不是 6 条（每源 2 条）");
+    check(items.size() == 7, "末尾没有设置行");
+    if (items.size() >= 7) {
+        check(itemText(items.front(), "title").rfind("[思源] ", 0) == 0, "第一条不是 [思源]");
+        check(itemText(items[2], "title").rfind("[Obsidian] ", 0) == 0, "第三条不是 [Obsidian]");
+        check(itemText(items[4], "title").rfind("[Dinox] ", 0) == 0, "第五条不是 [Dinox]");
+        check(itemText(items[1], "title").rfind("[思源] ", 0) == 0, "思源没有占前两条");
+        check(itemText(items[5], "title").rfind("[Dinox] ", 0) == 0, "Dinox 没有占后两条");
+        check(itemText(items[6], "title").find("设置") != std::string::npos, "最后一行不是设置入口");
+    }
+    // 思源：<mark> 去掉；组内按时间倒序（2026-12-10 在 2025-01-01 之前）
+    check(anyTitle(items, "[思源] 项目管理 的第一步"), "思源的命中文本里还留着 <mark>");
+    check(anySubtitle(items, "项目管理手册"), "思源的副标题里没有文档名");
+    check(anySubtitle(items, "2026-12-10 09:30"), "思源的副标题里没有更新时间");
+    // Obsidian：副标题有仓库，标题是笔记名
+    check(anyTitle(items, "[Obsidian] Plan"), "Obsidian 的标题不是笔记名");
+    check(anySubtitle(items, "TestVault"), "Obsidian 的副标题里没有仓库名");
+    // Dinox：UTC 换算成本机时间，标题是笔记标题
+    check(anyTitle(items, "[Dinox] Project plan"), "Dinox 的标题不对");
+    check(anySubtitle(items, "Projects"), "Dinox 的副标题里没有文件夹");
+
+    const std::string args = stubArgs();
+    std::printf("      stub 收到的参数：\n%s", args.c_str());
+    check(args.find("siyuan: search 项目管理 -w ") != std::string::npos, "思源没有把关键词交给 siyuan search");
+    check(args.find("-f json -s ") != std::string::npos, "思源命令行没有带 -f json -s");
+    check(args.find("obsidian: vault=TestVault search:context query=项目管理 format=json limit=") != std::string::npos,
+          "Obsidian 的参数不对（vault= 要在最前、format=json 在命令名之后）");
+    check(args.find("dinox: note search 项目管理 --format json --limit ") != std::string::npos,
+          "dino 的参数不对");
+    check(args.find("--select") == std::string::npos, "给 dino 传了 --select（3.5.2 会把字段滤掉）");
+
+    // 详情面板：带着来源与正文
+    const auto details = run.host.call("details",
+                                       Json(Json::Object {{"item", items.front()}, {"text", keyword}}), 5000);
+    check(details.has_value(), "details 没有回答");
+    if (details) {
+        const std::string text = (*details)["text"].toString();
+        check(text.find("来源：思源") != std::string::npos, "详情里没有来源");
+        check(text.find("项目管理") != std::string::npos, "详情里没有正文");
+    }
+    run.close();
+}
+
+// 一个来源失败：其余照常，末尾有可执行的提示；全部失败：只有提示行。
+static void scenarioPartial(const std::wstring& exe)
+{
+    stubModes("ok", "fail", "ok");
+    Run run;
+    if (!run.up(exe, settings()))
+        return;
+    if (!run.query("项目管理")) {
+        run.close();
+        return;
+    }
+    const Json::Array& items = run.items();
+    check(sourceRows(items) == 4, "一个来源失败时结果不是 4 条（思源 2 + Dinox 2）");
+    check(anyTitle(items, "Obsidian 这次没搜成"), "没有 Obsidian 的失败提示行");
+    check(anyTitle(items, "已关闭") == false, "没有关掉的来源却出现了「已关闭」");
+    bool failInvalid = false;
+    for (const Json& item : items) {
+        if (itemText(item, "title").find("Obsidian 这次没搜成") != std::string::npos)
+            failInvalid = item["valid"].toBool(true) == false;
+    }
+    check(failInvalid, "失败行不是 valid:false");
+    if (!items.empty())
+        check(itemText(items.back(), "title").find("设置") != std::string::npos, "失败之后末尾没有设置入口");
+
+    stubModes("fail", "fail", "fail");
+    Run all;
+    if (all.up(exe, settings()) && all.query("项目管理")) {
+        const Json::Array& rows = all.items();
+        check(sourceRows(rows) == 0, "全部失败时还有结果行");
+        check(anyTitle(rows, "思源 这次没搜成") && anyTitle(rows, "Obsidian 这次没搜成")
+                  && anyTitle(rows, "Dinox 这次没搜成"),
+              "全部失败时没有分别说明三个来源");
+        check(itemText(rows.back(), "title").find("设置") != std::string::npos, "全部失败之后末尾没有设置入口");
+    }
+    all.close();
+    run.close();
+}
+
+// 关掉一个来源：只剩另两源，末尾说清「已关闭」。
+static void scenarioDisabled(const std::wstring& exe)
+{
+    stubModes("ok", "ok", "ok");
+    Run run;
+    if (!run.up(exe, settings({{"obsidianOn", Json(false)}})))
+        return;
+    if (!run.query("项目管理")) {
+        run.close();
+        return;
+    }
+    const Json::Array& items = run.items();
+    check(sourceRows(items) == 4, "关掉 Obsidian 之后结果不是 4 条");
+    for (const Json& item : items)
+        check(itemText(item, "title").find("[Obsidian] ") != 0, "关掉 Obsidian 之后还有它的结果");
+    check(anyTitle(items, "已关闭 Obsidian 这一源"), "没有「已关闭 Obsidian」的提示行");
+    check(itemText(items.back(), "title").find("设置") != std::string::npos, "末尾没有设置入口");
+    run.close();
+}
+
+static void scenarioEmpty(const std::wstring& exe)
+{
+    stubModes("empty", "empty", "empty");
+    Run run;
+    if (!run.up(exe, settings()))
+        return;
+    if (!run.query("项目管理")) {
+        run.close();
+        return;
+    }
+    const Json::Array& items = run.items();
+    check(sourceRows(items) == 0, "全都空的时候还有结果行");
+    check(anyTitle(items, "三处都没有找到"), "没有「三处都没有找到」的提示");
+    run.close();
+}
+
+// 某个来源慢：按 sourceTimeoutMs 掐掉它，别的照常。
+static void scenarioTimeout(const std::wstring& exe)
+{
+    stubModes("ok", "ok", "slow");
+    Run run;
+    if (!run.up(exe, settings({{"sourceTimeoutMs", Json(600)}})))
+        return;
+    const auto started = std::chrono::steady_clock::now();
+    if (!run.query("项目管理")) {
+        run.close();
+        return;
+    }
+    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    check(ms < 4000, "超时没有把慢来源掐掉（查询花了 " + std::to_string(ms) + " ms）");
+    const Json::Array& items = run.items();
+    check(sourceRows(items) == 4, "慢来源超时后不是 4 条结果");
+    check(anyTitle(items, "Dinox 这次没搜成"), "没有 Dinox 超时的提示行");
+    run.close();
+}
+
+// 动作：打开 / 复制正文 / 复制引用，各按来源来。
+static void scenarioActions(const std::wstring& exe)
+{
+    stubModes("ok", "ok", "ok");
+    Run run;
+    if (!run.up(exe, settings()))
+        return;
+    if (!run.query("项目管理")) {
+        run.close();
+        return;
+    }
+    const Json::Array items = run.items();
+    if (items.size() < 7) {
+        check(false, "结果不够，动作测不了");
+        run.close();
+        return;
+    }
+    const Json& siyuan = items[0];
+    Json effects = run.action(siyuan, "open");
+    bool opened = false;
+    for (const Json& effect : effects["effects"].toArray())
+        opened = opened || effect["url"].toString().rfind("siyuan://blocks/", 0) == 0;
+    check(opened, "思源的 Enter 没有打开 siyuan://blocks/…");
+
+    effects = run.action(siyuan, "copy");
+    const std::string copied = effects["effects"].toArray().empty()
+        ? std::string()
+        : effects["effects"].toArray().front()["text"].toString();
+    check(copied.find("项目管理") != std::string::npos, "Ctrl+Enter 没有复制思源正文");
+
+    effects = run.action(siyuan, "copyref");
+    const std::string reference = effects["effects"].toArray().empty()
+        ? std::string()
+        : effects["effects"].toArray().front()["text"].toString();
+    check(reference.find("((") == 0 && reference.find("20260101000000-aaa111") != std::string::npos,
+          "Shift+Enter 没有复制块引用");
+
+    const Json& obsidian = items[2];
+    effects = run.action(obsidian, "copy");
+    const std::string note = effects["effects"].toArray().empty()
+        ? std::string()
+        : effects["effects"].toArray().front()["text"].toString();
+    check(note.find("body text from the note") != std::string::npos,
+          "Ctrl+Enter 没有用 Obsidian 读整篇正文");
+    effects = run.action(obsidian, "copyref");
+    const std::string wiki = effects["effects"].toArray().empty()
+        ? std::string()
+        : effects["effects"].toArray().front()["text"].toString();
+    check(wiki == "[[Plan]]", "Shift+Enter 复制的不是 [[文件名]]（实际：" + wiki + "）");
+    effects = run.action(obsidian, "open");
+    bool hid = false;
+    for (const Json& effect : effects["effects"].toArray())
+        hid = hid || effect["type"].toString() == "hide";
+    check(hid, "Obsidian 的 Enter 没有走 obsidian open");
+
+    const Json& dinox = items[4];
+    effects = run.action(dinox, "copyref");
+    const std::string link = effects["effects"].toArray().empty()
+        ? std::string()
+        : effects["effects"].toArray().front()["text"].toString();
+    check(link == "dinoxapp://note/details/note-1", "Shift+Enter 没有复制 dinoxapp 链接");
+    effects = run.action(dinox, "copy");
+    const std::string summary = effects["effects"].toArray().empty()
+        ? std::string()
+        : effects["effects"].toArray().front()["text"].toString();
+    check(summary.find("First note body line one") != std::string::npos, "Ctrl+Enter 没有复制 Dinox 摘要");
+
+    // 设置动作：任何一行右键都能开设置窗口
+    const std::size_t before = run.host.tools.size();
+    run.action(siyuan, "settings");
+    Json arguments;
+    check(run.host.waitTool("ui_open", arguments, 4000, before), "设置动作没有调 ui_open");
+    run.close();
+}
+
+// 设置窗口：打开、保存、重置、测试连接。
+static void scenarioSettingsWindow(const std::wstring& exe)
+{
+    stubModes("ok", "ok", "ok");
+    Run run;
+    if (!run.up(exe, settings()))
+        return;
+    const auto open = run.host.call("showSettings", Json(Json::Object {}), 4000);
+    check(open.has_value(), "showSettings 没有回答");
+    Json arguments;
+    check(run.host.waitTool("ui_open", arguments, 5000), "没有调 ui_open");
+
+    const std::string body = arguments.dump();
+    for (const char* id : {"siyuanOn", "siyuanUrl", "siyuanToken", "obsidianVault", "obsidianCli",
+                           "dinoxApp", "dinoxCli", "maxResults", "sourceTimeoutMs", "testout"})
+        check(body.find(std::string("\"") + id + "\"") != std::string::npos,
+              std::string("设置窗口里没有 ") + id);
+
+    // 改一个开关，点保存
+    Json values(Json::Object {
+        {"siyuanOn", Json(false)}, {"siyuanUrl", Json("")}, {"siyuanToken", Json("")},
+        {"siyuanWorkspace", Json("")}, {"siyuanCli", Json("")}, {"obsidianOn", Json(true)},
+        {"obsidianVault", Json("TestVault")}, {"obsidianCli", Json("")}, {"obsidianOutput", Json("com")},
+        {"dinoxOn", Json(true)}, {"dinoxApp", Json("")}, {"dinoxCli", Json("")}, {"dinoxNode", Json("")},
+        {"maxResults", Json(24)}, {"sourceTimeoutMs", Json(3000)},
+    });
+    run.host.event("click", "save", values);
+    Json update;
+    const bool saved = run.host.waitNotification("winshun/settings/update", update, 5000);
+    check(saved, "保存没有发 winshun/settings/update");
+    if (saved) {
+        const Json sent = update["settings"];
+        check(sent["siyuanOn"].isBool() && !sent["siyuanOn"].toBool(), "保存没有把 siyuanOn=false 送出去");
+        check(sent["maxResults"].isNumber() && sent["maxResults"].toInt() == 24, "maxResults 不是数字 24");
+        check(sent["sourceTimeoutMs"].toInt() == 3000, "sourceTimeoutMs 不是 3000");
+        check(sent["obsidianOutput"].toString() == "com", "obsidianOutput 不是 com");
+        int keys = 0;
+        for (const auto& [key, value] : sent.toObject()) {
+            (void)value;
+            ++keys;
+        }
+        check(keys == 15, "保存送回去的不是 15 个键");
+        std::printf("      保存送出：%s\n", sent.dump().c_str());
+    }
+
+    // 重置为自动
+    run.host.event("click", "reset", values);
+    Json reset;
+    check(run.host.waitNotification("winshun/settings/update", reset, 5000, 1), "重置没有发 settings/update");
+    const Json after = reset["settings"];
+    check(after["siyuanOn"].toBool(false), "重置后 siyuanOn 不是 true");
+    check(after["obsidianOutput"].toString() == "auto", "重置后 obsidianOutput 不是 auto");
+    check(after["maxResults"].toInt(0) == 20, "重置后 maxResults 不是 20");
+    check(after["sourceTimeoutMs"].toInt(0) == 2500, "重置后单源超时不是 2500");
+
+    // 测试连接：三个来源各两行
+    // The probes must hit the stub too, not this machine's real apps.
+    Json probeValues = values;
+    probeValues.set("siyuanUrl", Json("http://127.0.0.1:1"));
+    probeValues.set("siyuanCli", Json(winshun::utf8(stubExe())));
+    probeValues.set("siyuanWorkspace", Json(winshun::utf8(tempDir())));
+    probeValues.set("obsidianCli", Json(winshun::utf8(stubExe())));
+    probeValues.set("dinoxCli", Json(winshun::utf8(stubExe())));
+    const std::size_t before = run.host.tools.size();
+    run.host.event("click", "test", probeValues);
+    Json patch;
+    const auto started = std::chrono::steady_clock::now();
+    bool patched = false;
+    for (std::size_t cursor = before; !patched;) {
+        for (; cursor < run.host.tools.size(); ++cursor) {
+            const Json& tool = run.host.tools[cursor];
+            if (tool["name"].toString() == "ui_update" && tool["arguments"]["patch"]["testout"].isObject()) {
+                patch = tool["arguments"]["patch"]["testout"];
+                patched = true;
+                break;
+            }
+        }
+        if (patched)
+            break;
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
+                .count()
+            > 15000)
+            break;
+        const auto line = run.host.readLine(200);
+        if (!line)
+            continue;
+        const auto message = Json::parse(*line);
+        if (message && message->isObject() && message->has("method"))
+            run.host.answerTool(*message);
+    }
+    check(patched, "测试连接没有用 ui_update 补丁回填");
+    if (patched) {
+        const std::string text = patch["text"].toString();
+        std::printf("      测试连接：\n%s\n", text.c_str());
+        check(text.find("思源 · 内核 API") != std::string::npos, "测试里没有思源的 API 一行");
+        check(text.find("Obsidian · CLI") != std::string::npos, "测试里没有 Obsidian 的一行");
+        check(text.find("Dinox · dino") != std::string::npos, "测试里没有 Dinox 的一行");
+        check(text.find("3.5.2") != std::string::npos, "测试没有读到 stub 的 dino 版本");
+        check(text.find("1.12.7 (stub)") != std::string::npos, "测试没有读到 stub 的 Obsidian 版本");
+        check(text.find("仓库 TestVault") != std::string::npos, "测试没有读到 stub 的仓库名");
+    }
+    run.close();
+}
+
+// 本机真机：三个真实来源。--offline 会跳过。
+//
+// 跑三种写法（keyword 模式的「项目管理」、keyword 模式的「学习」、regex 模式的
+// 「notes学习」），把每个来源的条数与耗时（插件写到 stderr 的那一行）打出来，
+// 这组数字就是 docs/开发说明.md 里记的那一份。
+static Json realSettings(std::initializer_list<std::pair<std::string, Json>> overrides = {})
+{
+    Json value(Json::Object {
+        {"siyuanOn", Json(true)}, {"siyuanUrl", Json("")}, {"siyuanToken", Json("")},
+        {"siyuanWorkspace", Json("")}, {"siyuanCli", Json("")}, {"obsidianOn", Json(true)},
+        {"obsidianVault", Json("")}, {"obsidianCli", Json("")}, {"obsidianOutput", Json("auto")},
+        {"dinoxOn", Json(true)}, {"dinoxApp", Json("")}, {"dinoxCli", Json("")}, {"dinoxNode", Json("")},
+        {"maxResults", Json(20)}, {"sourceTimeoutMs", Json(2500)},
+    });
+    for (const auto& [key, item] : overrides)
+        value.set(key, item);
+    return value;
+}
+
+static void countRows(const Json::Array& items, int& siyuan, int& obsidian, int& dinox)
+{
+    siyuan = obsidian = dinox = 0;
+    for (const Json& item : items) {
+        const std::string title = itemText(item, "title");
+        if (title.rfind("[思源] ", 0) == 0)
+            ++siyuan;
+        else if (title.rfind("[Obsidian] ", 0) == 0)
+            ++obsidian;
+        else if (title.rfind("[Dinox] ", 0) == 0)
+            ++dinox;
+    }
+}
+
+static std::string lastTiming(const std::string& log)
+{
+    std::string line;
+    std::size_t at = 0;
+    while (at < log.size()) {
+        const std::size_t end = log.find('\n', at);
+        const std::string current = log.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        if (current.rfind("note-search:", 0) == 0)
+            line = current;
+        if (end == std::string::npos)
+            break;
+        at = end + 1;
+    }
+    return line;
+}
+
+static void realQuery(const std::wstring& exe, const char* label, const char* text, const char* trigger,
+                      const char* raw, const Json& settingsValue, const std::string& expectTag)
+{
+    Run run;
+    if (!run.up(exe, settingsValue)) {
+        std::printf("    %s：进程起不来\n", label);
+        return;
+    }
+    if (!run.query(text, trigger, raw)) {
+        run.close();
+        return;
+    }
+    const Json::Array& items = run.items();
+    int siyuan = 0, obsidian = 0, dinox = 0;
+    countRows(items, siyuan, obsidian, dinox);
+    const std::string timing = lastTiming(run.host.err);
+    for (const Json& item : items) {
+        const std::string backend = item["data"]["backend"].toString();
+        if (!backend.empty() && itemText(item, "title").rfind("[", 0) == 0)
+            std::printf("      %s  ← %s\n", itemText(item, "title").c_str(), backend.c_str());
+    }
+    std::printf("    %s：思源 %d 条 · Obsidian %d 条 · Dinox %d 条%s%s%s", label, siyuan, obsidian, dinox,
+                timing.empty() ? "" : ("；" + timing).c_str(), "", "\n");
+    for (const Json& item : items) {
+        const std::string title = itemText(item, "title");
+        if (title.find("这次没搜成") != std::string::npos || title.find("已关闭") != std::string::npos
+            || title.find("都没有找到") != std::string::npos || title.find("先打关键词") != std::string::npos)
+            std::printf("      %s | %s\n", title.c_str(), itemText(item, "subtitle").c_str());
+    }
+    if (!expectTag.empty()) {
+        bool found = false;
+        for (const Json& item : items)
+            found = found || itemText(item, "title").rfind(expectTag, 0) == 0;
+        check(found, std::string(label) + "：没有出现 " + expectTag);
+    }
+    run.close();
+}
+
+static void scenarioReal(const std::wstring& exe)
+{
+    std::printf("    真机三源，maxResults=20、单源超时 2500 ms\n");
+    realQuery(exe, "notes 项目管理", "项目管理", "keyword", "", realSettings(), "[思源] ");
+    realQuery(exe, "bjss 学习", "学习", "keyword", "", realSettings(), "[思源] ");
+    realQuery(exe, "notes学习", "notes学习", "regex", "notes学习", realSettings(), "[Obsidian] ");
+}
+
+// 分别单独关掉三个来源：只剩另两源，末尾有「已关闭」的提示行。
+static void scenarioRealOff(const std::wstring& exe)
+{
+    struct Case {
+        const char* label;
+        const char* offKey;
+        const char* tag;
+        const char* label2;
+    };
+    const Case cases[] = {
+        {"关掉思源", "siyuanOn", "[思源] ", "思源"},
+        {"关掉 Obsidian", "obsidianOn", "[Obsidian] ", "Obsidian"},
+        {"关掉 Dinox", "dinoxOn", "[Dinox] ", "Dinox"},
+    };
+    for (const Case& one : cases) {
+        Run run;
+        Json settingsValue = realSettings();
+        settingsValue.set(one.offKey, Json(false));
+        if (!run.up(exe, settingsValue))
+            continue;
+        if (run.query("项目管理", "keyword", "")) {
+            const Json::Array& items = run.items();
+            bool stillThere = false;
+            bool toldOff = false;
+            for (const Json& item : items) {
+                const std::string title = itemText(item, "title");
+                stillThere = stillThere || title.rfind(one.tag, 0) == 0;
+                toldOff = toldOff || title.find(std::string("已关闭 ") + one.label2) != std::string::npos;
+            }
+            check(!stillThere, std::string(one.label) + " 之后还有它的结果");
+            check(toldOff, std::string(one.label) + " 之后没有「已关闭」的提示行");
+            int siyuan = 0, obsidian = 0, dinox = 0;
+            countRows(items, siyuan, obsidian, dinox);
+            std::printf("    %s：思源 %d 条 · Obsidian %d 条 · Dinox %d 条%s", one.label, siyuan, obsidian,
+                        dinox, "\n");
+        }
+        run.close();
+    }
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 2) {
+        std::printf("用法：protocol-test.exe <插件文件夹> [--offline] [<scenario> …]\n");
+        return 2;
+    }
+    const std::wstring folder = winshun::wide(argv[1]);
+    const std::wstring exe = folder + L"\\note-search.exe";
+    if (::GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        std::printf("找不到 %s\n", winshun::utf8(exe).c_str());
+        return 2;
+    }
+
+    bool offline = false;
+    std::vector<std::string> wanted;
+    for (int i = 2; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--offline")
+            offline = true;
+        else
+            wanted.push_back(arg);
+    }
+
+    // The stub finds its mode file through this; the plugin and the stub it
+    // starts both inherit it.
+    const std::wstring stub = stubFile();
+    ::SetEnvironmentVariableW(L"NOTESEARCH_TEST_STUB", stub.c_str());
+    stubModes("ok", "ok", "ok");
+
+    auto run = [&wanted](const std::string& name, void (*scenario)(const std::wstring&), const std::wstring& exe) {
+        if (!wanted.empty() && std::find(wanted.begin(), wanted.end(), name) == wanted.end())
+            return;
+        std::printf("  %s\n", name.c_str());
+        const int before = failures;
+        scenario(exe);
+        std::printf("    %s\n", failures == before ? "PASS" : "FAIL");
+    };
+
+    const auto started = std::chrono::steady_clock::now();
+    run("manifest", scenarioManifest, exe);
+    run("triggers", scenarioTriggers, exe);
+    run("text", scenarioText, exe);
+    run("merge", scenarioMerge, exe);
+    run("protocol", scenarioProtocol, exe);
+    run("hint", scenarioHint, exe);
+    run("sources", scenarioSources, exe);
+    run("partial", scenarioPartial, exe);
+    run("disabled", scenarioDisabled, exe);
+    run("empty", scenarioEmpty, exe);
+    run("timeout", scenarioTimeout, exe);
+    run("actions", scenarioActions, exe);
+    run("settings-window", scenarioSettingsWindow, exe);
+    if (!offline) {
+        run("real", scenarioReal, exe);
+        run("real-off", scenarioRealOff, exe);
+    } else {
+        std::printf("  real（本机三源）跳过：--offline\n");
+    }
+    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    std::printf("\n%d 个失败，%lld ms%s\n", failures, ms, offline ? "（--offline）" : "");
+    return failures == 0 ? 0 : 1;
+}

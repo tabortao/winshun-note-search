@@ -1,0 +1,73 @@
+# 笔记三源搜索（tabortao.note-search）
+
+Win顺 的一个命令同时搜 **思源笔记 + Obsidian + Dinox**，三处结果合并成一个列表，按来源分组。
+
+## 怎么用
+
+在 Win顺 里输入：
+
+| 写法 | 例子 |
+|---|---|
+| 关键字 + 空格 | `bjss 项目管理`、`biji 周报`、`notes 旅行` |
+| 关键字 + 冒号 | `bjss:项目管理` |
+| 关键字紧跟中文 | `bjss项目管理`、`notes周报` |
+
+`bjss` 是「笔记搜索」的拼音首字母。`note` 和 `笔记` 已经被别的插件占用（Obsidian 快速笔记），本插件用 `biji` 和 `notes` 代替。
+
+结果：
+
+- 标题前的 `[思源]` / `[Obsidian]` / `[Dinox]` 说明它来自哪里；副标题是「文档 · 笔记本/文件夹 · 更新时间」。
+- `Enter` 在对应的软件里打开那一条。
+- `Ctrl+Enter` 复制正文（Obsidian 会现读整篇笔记；思源和 Dinox 复制命中块/摘要）。
+- `Shift+Enter` 复制引用链接（思源的块引用、Obsidian 的 `[[文件名]]`、Dinox 的 `dinoxapp://` 链接）。
+- 选中一行后按 `→` 或打开内容面板看详情；两个来源同时连不上时，其余结果照常显示，末尾会写明哪一处没搜成、下一步怎么办。
+
+三个来源并行查询，每个最多等「单源超时」（默认 2500 ms），所以总耗时约等于最慢的那一处。任何一处没配好都不会影响另外两处：在设置里可以单独关掉它。
+
+## 三个来源怎么接
+
+| 来源 | 走什么 | 需要 |
+|---|---|---|
+| 思源笔记 | 主路是内核 HTTP API（`POST /api/search/fullTextSearchBlock`），连不上时用 `siyuan.exe search` 直接读工作空间 | 思源在运行（API）或装了 siyuan.exe（后备）；token 留空会自动从 `conf/conf.json` 读 |
+| Obsidian | 官方命令行 `obsidian search:context query="…" format=json`（Obsidian 1.12.7+） | Obsidian 在运行，且 设置 › 常规 里打开了「命令行界面」 |
+| Dinox | 本机 `dino`（`dino note search … --format json`），用 node 直接跑 | 装了 `@dinoxx/dinox-cli` 并登录过 |
+
+本机实测时发现：思源内核的全文检索接口偶尔对中文关键词返回 0 条（同一个工作空间里的条目用 `siyuan.exe search` 能搜到，换一个内核端口又正常）。所以「API 说没有」时插件会再用 `siyuan.exe` 确认一次，以命令行的结果为准：宁可多花半秒，也不把「没搜到」当成真的。这一点写在源码 `src/sources/siyuan.h` 里。
+
+## 设置
+
+插件卡片上的「设置」打开设置窗口（也可以在任意结果行上右键 › 设置）：
+
+- 三个来源各一组开关，默认全开；关掉的那一源不查询。
+- 思源：内核地址、API token、工作空间、siyuan.exe —— 留空全部自动探测。
+- Obsidian：仓库名、CLI 路径、CLI 输出方式（自动 / 强制 Obsidian.com / 强制 Obsidian.exe）。
+- Dinox：Dinox.exe、dino 命令行、node.exe —— 留空自动找。
+- 通用：最多显示几条（默认 20，按来源三等分）、单源超时（默认 2500 ms）。
+- 「测试连接」会把三个来源各测一遍（思源内核 + siyuan.exe、Obsidian CLI + 仓库、dino + 本地库），报 ✓/✗ 和耗时。
+
+设置存在 `WinShun.ini` 的 `[Plugin.tabortao.note-search]` 段。**API token 以明文存进 WinShun.ini**（Win顺 的 `updateSettings` 不收 `password` 型字段，想能在窗口里保存就只能用 `text`）；不想让它进 INI 就留空，插件会从思源的 `conf/conf.json` 读。
+
+## 权限
+
+| 权限 | 为什么需要 |
+|---|---|
+| `network` | 访问本机思源内核的 HTTP 接口（`127.0.0.1:<端口>`），不上外网 |
+| `processes` | 起三条命令行（siyuan.exe / Obsidian CLI / node+dino），并打开 `siyuan://`、`obsidian://`、`dinoxapp://` 链接或 Dinox.exe |
+| `ui` | 用 Win顺 渲染的设置窗口 |
+| `files:read` | 读思源的 `~/.config/siyuan/*`（端口、工作空间）、`%APPDATA%\obsidian\obsidian.json`（仓库列表）、`%APPDATA%\npm` 与 `%ProgramFiles%\nodejs`（找 dino / node） |
+
+不发任何网络请求到外部服务器；查询只读，不改三个软件的笔记和配置，也不会替用户启动常驻服务（Dinox.exe 只在按 Enter 打开一条笔记时才启动）。
+
+## 已知限制
+
+- 只搜正文索引：思源搜块、Obsidian 搜 Markdown 正文、Dinox 搜标题与摘要；附件、PDF、图片里的文字不搜。
+- Obsidian 的「更新时间」来自文件修改时间，仓库路径读不到时会没有这一项。
+- 思源的中文查询依赖 `siyuan.exe` 后备；只用内核 API 且思源没装命令行时，中文可能搜不到（见上）。
+- Dinox 的 Enter 依次尝试：已注册的 `dinoxapp://` 协议 → 直接启动 Dinox.exe 并传入笔记链接 → 导出 Markdown 打开。
+
+## 源码与构建
+
+- 源码：<https://github.com/tabortao/winshun-note-search>，MIT。
+- C++17 + 官方单头文件 `winshun.h`，MSVC + CMake + Ninja，静态 CRT；除 WinHTTP / ws2_32 外无第三方依赖。
+- `build.bat` 自动定位 Visual Studio / CMake / Ninja，构建 `note-search.exe` 并复制进插件文件夹。
+- 自测：`protocol-test.exe <插件文件夹> [--offline]`；`--offline` 用 `stub-cli.exe` 假命令行覆盖三源解析、合并去重、部分失败降级、触发词正反例与设置读写，不需要装这三款笔记软件。

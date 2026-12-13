@@ -1,0 +1,148 @@
+# 原生 C++ 插件（插件文件夹 + exe）的发布工作流模板。
+#
+# 用法：复制到你的插件仓库 .github/workflows/release.yml，改下面 env 里的三行：
+#   PLUGIN_FOLDER  插件文件夹名（= plugin.json 的 id）
+#   PLUGIN_EXE     构建出来的 exe 文件名（= runtime.program）
+#   TEST_EXE       自测工具的可执行文件名
+# 然后：把 plugin.json 的 version 写好，提交，推 v<版本> 标签。
+#
+# 为什么不用官方的 template/release.yml（它 use 了 package.yml）：那个工作流没有编译步骤，
+# 打包只收已提交的文件（exe 不进版本控制），官方 tools/build.py 遇到 exe 直接报错。
+# 这里自己构建、用仓库里的 tools/pack.py 按官方规则打包，检查仍交给官方 check.py。
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PLUGIN_FOLDER: tabortao.note-search
+      PLUGIN_EXE: note-search.exe
+      TEST_EXE: protocol-test.exe
+
+    steps:
+      - name: The plugin (source at this tag)
+        uses: actions/checkout@v4
+        with:
+          path: plugin
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The checker and entry writer from WinShun-plugins
+        uses: actions/checkout@v4
+        with:
+          repository: LingCore/WinShun-plugins
+          ref: main
+          path: registry
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build (CMake + Ninja, C++17, static CRT)
+        run: |
+          cmake -S plugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      # runner 上没有目标软件，依赖它的用例（真实搜索、token、端口、CLI 后备、测试连接）会全红，
+      # 所以这里只跑 --offline：协议握手、清单、触发词正则、文本处理、动作映射。
+      # 完整套件在开发机上跑：build\bin\<TEST_EXE> <插件文件夹>
+      - name: Tests that need no target software
+        shell: bash
+        run: "build/bin/$TEST_EXE plugin/$PLUGIN_FOLDER --offline"
+
+      - name: Check and pack (rules of the official tools/build.py, checked by the official check.py)
+        id: pack
+        shell: bash
+        run: |
+          python -I plugin/tools/pack.py \
+            --registry registry \
+            --folder "plugin/$PLUGIN_FOLDER" \
+            --exe "build/bin/$PLUGIN_EXE" \
+            --out out \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: The tag must be v and the version in plugin.json
+        shell: bash
+        env:
+          VERSION: ${{ steps.pack.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ] || [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::plugin.json 的 version 是 $VERSION，要从标签 v$VERSION 运行（现在是 $GITHUB_REF_TYPE $GITHUB_REF_NAME）"
+            exit 1
+          fi
+
+      - name: Attach the package to the release
+        id: release
+        shell: bash
+        env:
+          FILE: ${{ steps.pack.outputs.file }}
+          SHA: ${{ steps.pack.outputs.sha256 }}
+          NAME: ${{ steps.pack.outputs.name }}
+          VERSION: ${{ steps.pack.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            notes="plugin/docs/release-notes-v$VERSION.md"
+            [ -f "$notes" ] || notes="plugin/docs/release-notes-$VERSION.md"
+            if [ -f "$notes" ]; then cp "$notes" notes.md
+            else echo "Win顺 设置 › 插件 › 从压缩包安装，选 \`$FILE\`。" > notes.md; fi
+            {
+              echo
+              echo "## 源码与构建"
+              echo
+              echo "- 源码标签：\`$tag\`，提交 \`$GITHUB_SHA\`"
+              echo "- 构建：GitHub Actions（本仓库 \`.github/workflows/release.yml\`，windows-latest + MSVC + CMake + Ninja）"
+              echo "- 构建记录：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              echo "- 本地等价构建：\`build.bat\`；离线测试 \`--offline\`"
+              echo "- 包：\`$FILE\`，sha256 \`$SHA\`"
+            } >> notes.md
+            gh release create "$tag" --verify-tag --title "$NAME $VERSION" --notes-file notes.md
+          fi
+          # 已发布的同版本包不能换内容：存在就比 sha256，不同就让作者升版本重打标签
+          if gh release download "$tag" -p "$FILE" -D existing 2> /dev/null; then
+            if [ "$(sha256sum "existing/$FILE" | cut -d' ' -f1)" != "$SHA" ]; then
+              echo "::error::$tag 上已经有一个内容不同的 $FILE。发出去的包不能换：请升 version，再打一个新标签"
+              exit 1
+            fi
+            echo "$FILE is already on $tag, same contents"
+          else
+            gh release upload "$tag" "out/$FILE"
+          fi
+          echo "url=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$FILE" >> "$GITHUB_OUTPUT"
+
+      - name: The entry for the plugin library
+        shell: bash
+        env:
+          URL: ${{ steps.release.outputs.url }}
+          ID: ${{ steps.pack.outputs.id }}
+        run: |
+          set -euo pipefail
+          python -I registry/tools/entry.py "$URL" --print > entry.json
+          {
+            echo "## 插件库的条目"
+            echo
+            echo "把下面这段存成 \`plugins/$ID.json\`（更新已有条目就覆盖），到 https://github.com/LingCore/WinShun-plugins 提 PR。"
+            echo
+            echo '```json'
+            cat entry.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

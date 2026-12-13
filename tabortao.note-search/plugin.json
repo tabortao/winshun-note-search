@@ -1,0 +1,335 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LingCore/WinShun-plugins/main/schema/plugin.schema.json",
+  "manifest": 1,
+  "id": "tabortao.note-search",
+  "name": {
+    "zh": "笔记三源搜索",
+    "en": "Note search (3 sources)"
+  },
+  "version": "0.1.0",
+  "description": {
+    "zh": "输入 bjss / biji / notes + 关键词，同时搜思源笔记、Obsidian 和 Dinox，结果合并成一个列表，Enter 在对应软件里打开",
+    "en": "Search SiYuan, Obsidian and Dinox at once with bjss / biji / notes + words; the hits are merged into one list, Enter opens it in its own app"
+  },
+  "author": "tabortao",
+  "homepage": "https://github.com/tabortao/winshun-note-search",
+  "license": "MIT",
+  "icon": "icon.png",
+  "minWinShun": "0.25.0",
+  "runtime": {
+    "mode": "resident",
+    "program": "note-search.exe",
+    "debounceMs": 150,
+    "timeoutMs": 3000,
+    "idleExitSec": 600,
+    "memoryMB": 256,
+    "sandbox": "normal"
+  },
+  "permissions": [
+    "network",
+    "processes",
+    "ui",
+    {
+      "files:read": [
+        "%USERPROFILE%\\.config\\siyuan\\*",
+        "%APPDATA%\\obsidian\\obsidian.json",
+        "%APPDATA%\\npm\\*",
+        "%ProgramFiles%\\nodejs\\*"
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "key": "siyuanOn",
+      "type": "bool",
+      "title": {
+        "zh": "搜思源笔记",
+        "en": "Search SiYuan"
+      },
+      "default": true
+    },
+    {
+      "key": "siyuanUrl",
+      "type": "text",
+      "title": {
+        "zh": "思源内核地址",
+        "en": "SiYuan kernel address"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空自动探测（~/.config/siyuan/port.json，再试 6806）；例如 http://127.0.0.1:8263",
+        "en": "Empty auto-detects from ~/.config/siyuan/port.json, then 6806; e.g. http://127.0.0.1:8263"
+      }
+    },
+    {
+      "key": "siyuanToken",
+      "type": "text",
+      "title": {
+        "zh": "思源 API token",
+        "en": "SiYuan API token"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空则从工作空间的 conf/conf.json 读",
+        "en": "Empty reads it from the workspace conf/conf.json"
+      }
+    },
+    {
+      "key": "siyuanWorkspace",
+      "type": "text",
+      "title": {
+        "zh": "思源工作空间",
+        "en": "SiYuan workspace"
+      },
+      "default": "",
+      "hint": {
+        "zh": "命令行后备时用；留空自动探测（~/.config/siyuan/workspace.json）",
+        "en": "Used by the CLI fallback; empty auto-detects (~/.config/siyuan/workspace.json)"
+      }
+    },
+    {
+      "key": "siyuanCli",
+      "type": "text",
+      "title": {
+        "zh": "siyuan.exe",
+        "en": "siyuan.exe"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空自动找 <安装目录>\\resources\\kernel\\siyuan.exe",
+        "en": "Empty looks for <install dir>\\resources\\kernel\\siyuan.exe"
+      }
+    },
+    {
+      "key": "obsidianOn",
+      "type": "bool",
+      "title": {
+        "zh": "搜 Obsidian",
+        "en": "Search Obsidian"
+      },
+      "default": true
+    },
+    {
+      "key": "obsidianVault",
+      "type": "text",
+      "title": {
+        "zh": "Obsidian 仓库",
+        "en": "Obsidian vault"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空用最近打开的那个；多个仓库时填仓库名（文件夹名）",
+        "en": "Empty uses the vault opened last; with several vaults, type the vault name"
+      }
+    },
+    {
+      "key": "obsidianCli",
+      "type": "text",
+      "title": {
+        "zh": "Obsidian CLI",
+        "en": "Obsidian CLI"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空自动找 Obsidian 安装目录里的 Obsidian.com；Obsidian 要在运行，并在 设置 › 常规 里打开「命令行界面」",
+        "en": "Empty looks for Obsidian.com in the install folder; Obsidian must be running with the CLI switch on"
+      }
+    },
+    {
+      "key": "obsidianOutput",
+      "type": "choice",
+      "title": {
+        "zh": "CLI 输出方式",
+        "en": "CLI output"
+      },
+      "default": "auto",
+      "options": [
+        {
+          "value": "auto",
+          "title": {
+            "zh": "自动（优先 Obsidian.com）",
+            "en": "Auto (Obsidian.com first)"
+          }
+        },
+        {
+          "value": "com",
+          "title": {
+            "zh": "强制 Obsidian.com",
+            "en": "Force Obsidian.com"
+          }
+        },
+        {
+          "value": "exe",
+          "title": {
+            "zh": "强制 Obsidian.exe",
+            "en": "Force Obsidian.exe"
+          }
+        }
+      ],
+      "hint": {
+        "zh": "Obsidian.exe 是 GUI 程序，命令行输出常被吞掉；能用 Console 包装器就用它",
+        "en": "Obsidian.exe is a GUI program and often has no stdout; prefer the console wrapper"
+      }
+    },
+    {
+      "key": "dinoxOn",
+      "type": "bool",
+      "title": {
+        "zh": "搜 Dinox",
+        "en": "Search Dinox"
+      },
+      "default": true
+    },
+    {
+      "key": "dinoxApp",
+      "type": "text",
+      "title": {
+        "zh": "Dinox.exe",
+        "en": "Dinox.exe"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空自动找卸载登记里的 DisplayIcon 和 Program Files\\Dinox；Enter 用它打开笔记",
+        "en": "Empty auto-detects from the uninstall entry and Program Files\\Dinox; Enter uses it"
+      }
+    },
+    {
+      "key": "dinoxCli",
+      "type": "text",
+      "title": {
+        "zh": "dino 命令行",
+        "en": "dino command line"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空自动找 %APPDATA%\\npm 下的 dinox.js 或 dinox.cmd",
+        "en": "Empty auto-detects dinox.js or dinox.cmd under %APPDATA%\\npm"
+      }
+    },
+    {
+      "key": "dinoxNode",
+      "type": "text",
+      "title": {
+        "zh": "node.exe",
+        "en": "node.exe"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空自动找；dino 是 Node 脚本，用它来跑",
+        "en": "Empty auto-detects; dino is a Node script and is run with it"
+      }
+    },
+    {
+      "key": "maxResults",
+      "type": "number",
+      "title": {
+        "zh": "最多显示几条",
+        "en": "Results"
+      },
+      "default": 20,
+      "min": 6,
+      "max": 60,
+      "step": 3,
+      "unit": {
+        "zh": "条",
+        "en": "rows"
+      }
+    },
+    {
+      "key": "sourceTimeoutMs",
+      "type": "number",
+      "title": {
+        "zh": "单源超时",
+        "en": "Per-source timeout"
+      },
+      "default": 2500,
+      "min": 500,
+      "max": 10000,
+      "step": 500,
+      "unit": {
+        "zh": "ms",
+        "en": "ms"
+      }
+    }
+  ],
+  "commands": [
+    {
+      "id": "notes",
+      "keyword": [
+        "bjss",
+        "biji",
+        "notes"
+      ],
+      "title": {
+        "zh": "笔记三源搜索",
+        "en": "Notes (3 sources)"
+      },
+      "description": {
+        "zh": "同时搜思源笔记、Obsidian、Dinox，结果按来源分组，Enter 在对应软件里打开",
+        "en": "Search SiYuan, Obsidian and Dinox at once; grouped by source, Enter opens it in its app"
+      },
+      "icon": "ph:books",
+      "hint": {
+        "zh": "关键词，例如 项目管理",
+        "en": "words, e.g. project"
+      },
+      "triggers": [
+        {
+          "regex": "^bjss(?:[ 　:：]|[一-鿿])[\\w \\-.:：一-鿿]{0,80}$",
+          "minLength": 6,
+          "maxLength": 85
+        },
+        {
+          "regex": "^biji(?:[ 　:：]|[一-鿿])[\\w \\-.:：一-鿿]{0,80}$",
+          "minLength": 6,
+          "maxLength": 85
+        },
+        {
+          "regex": "^notes(?:[ 　:：]|[一-鿿])[\\w \\-.:：一-鿿]{0,80}$",
+          "minLength": 7,
+          "maxLength": 86
+        }
+      ],
+      "cache": {
+        "seconds": 20
+      },
+      "actions": [
+        {
+          "id": "open",
+          "title": {
+            "zh": "打开笔记",
+            "en": "Open note"
+          },
+          "key": "Enter"
+        },
+        {
+          "id": "copy",
+          "title": {
+            "zh": "复制正文",
+            "en": "Copy text"
+          },
+          "key": "Ctrl+Enter"
+        },
+        {
+          "id": "copyref",
+          "title": {
+            "zh": "复制引用链接",
+            "en": "Copy link"
+          },
+          "key": "Shift+Enter"
+        },
+        {
+          "id": "settings",
+          "title": {
+            "zh": "设置",
+            "en": "Settings"
+          }
+        }
+      ],
+      "ai": {
+        "description": "Search the user's notes in three places at once: SiYuan (思源笔记), Obsidian and Dinox. Each item is one hit; its title starts with the source tag [思源] / [Obsidian] / [Dinox] and its subtitle says where it is and when it changed. Open it in its own app with the open action."
+      }
+    }
+  ],
+  "settingsWindow": true
+}

@@ -1,0 +1,21 @@
+# 变更日志
+
+本文件格式基于 [Keep a Changelog 中文版](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-13
+
+### Added
+
+- 一个命令同时搜思源笔记、Obsidian、Dinox：三条路径各用独立线程与独立超时并行查询，结果合并成一个列表并按来源分组，组内按更新时间倒序。
+- 触发词 `bjss` / `biji` / `notes`，支持「关键字 + 空格」「关键字 + 冒号」「关键字紧跟中文」三种写法；因为 `note` 与 `笔记` 已被其它插件占用，改用这三个。
+- 每条结果带来源标签（`[思源]` / `[Obsidian]` / `[Dinox]`）与「文档 · 笔记本/文件夹 · 更新时间」副标题，随行可看详情。
+- `Enter` 按来源打开（`siyuan://blocks/<id>`、`obsidian open`、`dinoxapp://` 或启动 Dinox.exe），`Ctrl+Enter` 复制正文，`Shift+Enter` 复制引用链接。
+- 单一来源失败或超时不隐藏其余结果，列表末尾给出该来源的失败原因与下一步，并附一个打开设置窗口的入口。
+- 设置窗口：三个来源各一组开关与路径，思源地址/token/工作空间、Obsidian 仓库与 CLI 输出方式、Dinox 的 dino/node/Dinox.exe，通用条数与单源超时，以及一键「测试连接」分别报各来源的 ✓/✗ 与耗时。
+- 自动探测：思源端口（`port.json`，再试 6806）、token（`conf.json`）、工作空间与 `siyuan.exe`；Obsidian 的 CLI 与仓库（注册表、安装目录、`obsidian.json`）；Dinox 的 `dinox.js`/`node.exe` 与 `Dinox.exe`（卸载登记里的 DisplayIcon、Program Files）。
+- 思源内核 API 返回 0 条且关键词含中文时，再用 `siyuan.exe search` 确认一次，避免把内核索引的偶发空结果当成真的没有。
+- 自测工具 `protocol-test` 覆盖清单、触发词正反例、文本处理、合并去重、部分失败、超时、禁用来源、动作、详情、设置窗口的保存/重置/测试连接，`--offline` 子集用 `stub-cli.exe` 假命令行，无需安装三款笔记软件。
+- 工程与发布：CMake + Ninja + 静态 CRT 的 C++17 原生插件，`build.bat` 自动定位工具链，`tools/pack.py` 按官方规则打包，GitHub Actions 在标签上构建、跑离线测试并附包到 Release。
