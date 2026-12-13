@@ -865,6 +865,21 @@ static void scenarioMerge(const std::wstring&)
     const std::vector<ns::Hit> cut = ns::merge({siyuan, obsidian, dinox}, 3);
     check(cut.size() == 3, "maxResults 没有裁到 3 条");
 
+    // 同一来源里的重复不是重复：同一篇文档里两段一模一样的文字、Dinox 同一个文件夹里
+    // 两个同名笔记，都要各占一行。
+    ns::Outcome repeats;
+    repeats.source = ns::SIYUAN;
+    repeats.ok = true;
+    repeats.hits = {hit(ns::SIYUAN, "同样的一句话", "/同一篇文档", "2026-12-10 09:30"),
+                    hit(ns::SIYUAN, "同样的一句话", "/同一篇文档", "2026-12-10 09:30")};
+    check(ns::merge({repeats}, 100).size() == 2, "同一来源里的两条一样的命中被当成重复去掉了");
+    ns::Outcome sameTitles;
+    sameTitles.source = ns::DINOX;
+    sameTitles.ok = true;
+    sameTitles.hits = {hit(ns::DINOX, "同名笔记", "Projects", "2026-12-10 09:30"),
+                       hit(ns::DINOX, "同名笔记", "Projects", "2026-12-09 09:30")};
+    check(ns::merge({sameTitles}, 100).size() == 2, "Dinox 同一个文件夹里的同名笔记被去重了");
+
     // 关掉的来源不出现
     obsidian.enabled = false;
     const std::vector<ns::Hit> noObsidian = ns::merge({siyuan, obsidian, dinox}, 100);

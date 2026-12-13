@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <set>
+#include <map>
 
 namespace ns {
 namespace {
@@ -18,6 +18,10 @@ std::string lower(std::string text)
 
 std::string duplicateKey(const Hit& hit)
 {
+    // Dinox has no file path (its "where" is a folder name), so two notes with
+    // the same title in the same folder are two notes, not a duplicate.
+    if (hit.source == DINOX)
+        return {};
     const std::string title = lower(trim(hit.title));
     const std::string path = lower(trim(hit.path));
     if (title.empty() || path.empty())
@@ -27,7 +31,7 @@ std::string duplicateKey(const Hit& hit)
 
 std::vector<Hit> merge(const std::vector<Outcome>& outcomes, int maxResults)
 {
-    std::set<std::string> seen;
+    std::map<std::string, std::string> seen; // key -> the source that had it first
     std::vector<Hit> rows;
     for (const Outcome& outcome : outcomes) {
         if (!outcome.enabled || !outcome.ok)
@@ -40,8 +44,14 @@ std::vector<Hit> merge(const std::vector<Outcome>& outcomes, int maxResults)
         });
         for (Hit& hit : group) {
             const std::string key = duplicateKey(hit);
-            if (!key.empty() && !seen.insert(key).second)
-                continue;
+            if (!key.empty()) {
+                const auto found = seen.find(key);
+                // Only a hit from another source counts as the same note: two
+                // blocks with the same text in one document stay two rows.
+                if (found != seen.end() && found->second != hit.source)
+                    continue;
+                seen.emplace(key, hit.source);
+            }
             rows.push_back(std::move(hit));
         }
     }
