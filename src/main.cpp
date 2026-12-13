@@ -1,4 +1,4 @@
-// 笔记三源搜索 —— Win顺 插件（C++，常驻）。
+// 笔记搜索 —— Win顺 插件（C++，常驻）。
 //
 // 输入 `bjss 关键词`（或 `biji`、`notes`）同时搜思源笔记、Obsidian 和 Dinox，
 // 结果合并成一个列表，按来源分组：Enter 在对应软件里打开，Ctrl+Enter 复制正文，
@@ -84,7 +84,7 @@ winshun::Item hint(const std::string& title, const std::string& subtitle = {})
 // A row that takes the user's next step: opening this plugin's settings window.
 winshun::Item settingsRow(const std::string& subtitle = {})
 {
-    return winshun::Item("setup", "笔记三源搜索 · 设置",
+    return winshun::Item("setup", "笔记搜索 · 设置",
                          subtitle.empty() ? "三个来源的开关、地址、条数、测试连接" : subtitle)
         .withIcon(GEAR)
         .withPreview("Enter 打开设置窗口；也可以在任意一行上右键 › 设置")
@@ -285,7 +285,7 @@ protected:
             if (!outcome.enabled) {
                 anyDisabled = true;
                 items.push_back(winshun::Item(outcome.source + ":off", "已关闭 " + label + " 这一源",
-                                              "设置 › 插件 › 笔记三源搜索 里可以重新打开")
+                                              "设置 › 插件 › 笔记搜索 里可以重新打开")
                                     .withIcon(WARN)
                                     .invalid());
                 continue;
@@ -335,7 +335,7 @@ protected:
         // The 设置 row and the right-click menu entry on any result.
         if (verb == "settings" || data["kind"].toString() == "settings") {
             openSettings();
-            return {winshun::effect::notify("已打开笔记三源搜索设置"), winshun::effect::hide()};
+            return {winshun::effect::notify("已打开笔记搜索设置"), winshun::effect::hide()};
         }
 
         if (verb == "copy") {
@@ -443,7 +443,7 @@ protected:
 
     void shuttingDown() override { m_panel.stop(); }
 
-    std::string name() const override { return "笔记三源搜索"; }
+    std::string name() const override { return "笔记搜索"; }
 
 private:
     void openSettings() { m_panel.open(settings()); }

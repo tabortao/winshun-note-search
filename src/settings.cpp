@@ -343,7 +343,7 @@ Json Panel::windowSpec()
     const std::string output = choiceValue(settings, K_OBSIDIAN_OUTPUT, "auto");
 
     Json::Array sections;
-    sections.push_back(Json(Json::Object {
+    sections.push_back(node("section", {
         {"title", Json("怎么用")},
         {"children", Json(Json::Array {
              node("text", {{"id", Json("usage")},
@@ -352,7 +352,7 @@ Json Panel::windowSpec()
          })},
     }));
 
-    sections.push_back(Json(Json::Object {
+    sections.push_back(node("section", {
         {"title", Json("当前生效")},
         {"subtitle", Json("插件这次真正用到的地址、命令行和仓库；改了设置点保存后会重新探测")},
         {"children", Json(Json::Array {
@@ -385,7 +385,7 @@ Json Panel::windowSpec()
                                     {"description", Json("留空自动找 <安装目录>\\resources\\kernel\\siyuan.exe")},
                                     {"placeholder", Json("siyuan.exe")},
                                     {"value", Json(ns::settingText(settings, K_SIYUAN_CLI))}}));
-    sections.push_back(Json(Json::Object {
+    sections.push_back(node("section", {
         {"title", Json("思源笔记")},
         {"children", Json(std::move(siyuan))},
     }));
@@ -418,7 +418,7 @@ Json Panel::windowSpec()
              Json(Json::Object {{"value", Json("exe")}, {"label", Json("强制 Obsidian.exe")}}),
          })},
     }));
-    sections.push_back(Json(Json::Object {
+    sections.push_back(node("section", {
         {"title", Json("Obsidian")},
         {"children", Json(std::move(obsidian))},
     }));
@@ -443,7 +443,7 @@ Json Panel::windowSpec()
                                    {"description", Json("dino 是 Node 脚本；留空自动找")},
                                    {"placeholder", Json("node.exe")},
                                    {"value", Json(ns::settingText(settings, K_DINOX_NODE))}}));
-    sections.push_back(Json(Json::Object {
+    sections.push_back(node("section", {
         {"title", Json("Dinox")},
         {"children", Json(std::move(dinox))},
     }));
@@ -467,13 +467,13 @@ Json Panel::windowSpec()
                                      {"decimals", Json(0)},
                                      {"unit", Json("ms")},
                                      {"value", Json(ns::settingInt(settings, K_TIMEOUT, 2500))}}));
-    sections.push_back(Json(Json::Object {
+    sections.push_back(node("section", {
         {"title", Json("通用")},
         {"subtitle", Json("保存后由 Win顺 写进 WinShun.ini 的 [Plugin.tabortao.note-search] 段（Setting.*）")},
         {"children", Json(std::move(common))},
     }));
 
-    sections.push_back(Json(Json::Object {
+    sections.push_back(node("section", {
         {"title", Json("测试连接")},
         {"children", Json(Json::Array {
              node("text", {{"id", Json("testout")},
@@ -504,7 +504,7 @@ Json Panel::windowSpec()
 
     return Json(Json::Object {
         {"id", Json("main")},
-        {"title", Json("笔记三源搜索 · 设置")},
+        {"title", Json("笔记搜索 · 设置")},
         {"subtitle", Json("tabortao.note-search 0.1.0")},
         {"icon", Json("ph:books")},
         {"width", Json(780)},
@@ -526,7 +526,13 @@ void Panel::showWindow(const Json& settings)
     if (!m_values.isObject())
         m_values = valuesOf(m_settings);
     m_open = true;
-    m_plugin.openUi(windowSpec(), &m_cancel);
+    const Json answer = m_plugin.openUi(windowSpec(), &m_cancel);
+    // The host validates the tree (each node needs a type, depth ≤ 12, …). A
+    // rejected window would otherwise fail silently, so say why in plugins.log.
+    if (answer.has("error"))
+        winshun::debug("note-search: ui_open 失败：" + answer["error"].dump());
+    else if (!answer["open"].toBool(false))
+        winshun::debug("note-search: ui_open 没有打开窗口：" + answer.dump());
 }
 
 void Panel::refreshEffective(const Json& settings)

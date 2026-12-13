@@ -3,8 +3,8 @@
   "manifest": 1,
   "id": "tabortao.note-search",
   "name": {
-    "zh": "笔记三源搜索",
-    "en": "Note search (3 sources)"
+    "zh": "笔记搜索",
+    "en": "Note search"
   },
   "version": "0.1.0",
   "description": {
@@ -261,8 +261,8 @@
         "notes"
       ],
       "title": {
-        "zh": "笔记三源搜索",
-        "en": "Notes (3 sources)"
+        "zh": "笔记搜索",
+        "en": "Note search"
       },
       "description": {
         "zh": "同时搜思源笔记、Obsidian、Dinox，结果按来源分组，Enter 在对应软件里打开",

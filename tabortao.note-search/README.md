@@ -1,4 +1,4 @@
-# 笔记三源搜索（tabortao.note-search）
+# 笔记搜索（tabortao.note-search）
 
 Win顺 的一个命令同时搜 **思源笔记 + Obsidian + Dinox**，三处结果合并成一个列表，按来源分组。
 

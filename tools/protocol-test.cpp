@@ -29,9 +29,11 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <regex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -893,7 +895,7 @@ static void scenarioProtocol(const std::wstring& exe)
     if (!run.up(exe, settings()))
         return;
     check(run.result["protocolVersion"].toString() == "1", "initialize 没有回报 protocolVersion 1");
-    check(run.result["name"].toString() == "笔记三源搜索", "initialize 的 name 不对");
+    check(run.result["name"].toString() == "笔记搜索", "initialize 的 name 不对");
     run.close();
 }
 
@@ -1199,6 +1201,75 @@ static void scenarioActions(const std::wstring& exe)
 }
 
 // 设置窗口：打开、保存、重置、测试连接。
+// 宿主的界面树校验：每个节点都要有 type，且只认那 27 种控件；树深 <= 12、节点 <= 500、
+// id 唯一（ui_update 的 patch 靠 id 找回节点）。只检查“调了 ui_open”是不够的 —— 树被拒绝时
+// 窗口一个都不会开，也不报错 —— 所以这里把整棵树走一遍。
+static bool checkUiTree(const Json& spec, std::string& why)
+{
+    static const char* kTypes[] = {"column", "row", "card", "section", "split", "tabs", "spacer",
+                                   "divider", "text", "code", "badge", "banner", "progress", "kv",
+                                   "image", "empty", "button", "input", "textarea", "toggle",
+                                   "checkbox", "choice", "slider", "file", "folder", "settingRow",
+                                   "list"};
+    std::set<std::string> ids;
+    int nodes = 0;
+
+    std::function<bool(const Json&, int)> walk = [&](const Json& node, int depth) {
+        if (depth > 12) {
+            why = "节点树超过 12 层";
+            return false;
+        }
+        if (!node.isObject()) {
+            why = "body 里有不是对象的节点";
+            return false;
+        }
+        const std::string type = node["type"].toString();
+        if (type.empty()) {
+            why = "有节点没有 type：" + node.dump().substr(0, 80);
+            return false;
+        }
+        bool known = false;
+        for (const char* t : kTypes)
+            known = known || type == t;
+        if (!known) {
+            why = "不认识的控件 type：" + type;
+            return false;
+        }
+        if (++nodes > 500) {
+            why = "节点超过 500 个";
+            return false;
+        }
+        const std::string id = node["id"].toString();
+        if (!id.empty() && !ids.insert(id).second) {
+            why = "控件 id 重复：" + id;
+            return false;
+        }
+        if (type == "kv" && node["items"].toArray().size() > 100) {
+            why = "kv 超过 100 行";
+            return false;
+        }
+        if (type == "choice" && node["options"].toArray().size() > 200) {
+            why = "choice 超过 200 个选项";
+            return false;
+        }
+        for (const Json& child : node["children"].toArray()) {
+            if (!walk(child, depth + 1))
+                return false;
+        }
+        return true;
+    };
+
+    if (!spec["id"].isString() || !spec["title"].isString() || !spec["body"].isArray()) {
+        why = "ui_open 少了 id / title / body";
+        return false;
+    }
+    for (const Json& node : spec["body"].toArray()) {
+        if (!walk(node, 1))
+            return false;
+    }
+    return true;
+}
+
 static void scenarioSettingsWindow(const std::wstring& exe)
 {
     stubModes("ok", "ok", "ok");
@@ -1209,6 +1280,8 @@ static void scenarioSettingsWindow(const std::wstring& exe)
     check(open.has_value(), "showSettings 没有回答");
     Json arguments;
     check(run.host.waitTool("ui_open", arguments, 5000), "没有调 ui_open");
+    std::string why;
+    check(checkUiTree(arguments, why), "界面树没通过宿主校验：" + why);
 
     const std::string body = arguments.dump();
     for (const char* id : {"siyuanOn", "siyuanUrl", "siyuanToken", "obsidianVault", "obsidianCli",

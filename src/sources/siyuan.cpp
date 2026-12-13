@@ -624,7 +624,7 @@ ns::Outcome search(const Json& settings, const std::string& keyword, int limit, 
     else
         out.fail = apiFail;
     if (out.fail.next.empty())
-        out.fail.next = "设置 › 插件 › 笔记三源搜索 里可以改地址、token，或先关掉这个来源";
+        out.fail.next = "设置 › 插件 › 笔记搜索 里可以改地址、token，或先关掉这个来源";
     out.ms = nowMs() - startedAt;
     return out;
 }
