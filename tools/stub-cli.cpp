@@ -103,11 +103,18 @@ int wmain(int argc, wchar_t** argv)
     if (!stubFile.empty()) {
         const std::string log = stubFile + ".args.txt";
         const std::string line = source + ": " + joined(args) + "\n";
-        const HANDLE file = ::CreateFileW(winshun::wide(log).c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE) {
-            ::WriteFile(file, line.data(), static_cast<DWORD>(line.size()), nullptr, nullptr);
-            ::CloseHandle(file);
+        // The three sources run in parallel and all append here: FILE_SHARE_READ
+        // alone made one of them fail to open the file and its line vanish.
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            const HANDLE file = ::CreateFileW(winshun::wide(log).c_str(), FILE_APPEND_DATA,
+                                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                                              FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                ::WriteFile(file, line.data(), static_cast<DWORD>(line.size()), nullptr, nullptr);
+                ::CloseHandle(file);
+                break;
+            }
+            ::Sleep(5);
         }
     }
 
