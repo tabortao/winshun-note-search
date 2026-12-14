@@ -28,9 +28,9 @@ Win顺 的一个命令同时搜 **思源笔记 + Obsidian + Dinox**，三处结�
 
 | 来源 | 走什么 | 需要 |
 |---|---|---|
-| 思源笔记 | 主路是内核 HTTP API（`POST /api/search/fullTextSearchBlock`），连不上时用 `siyuan.exe search` 直接读工作空间 | 思源在运行（API）或装了 siyuan.exe（后备）；token 留空会自动从 `conf/conf.json` 读 |
+| 思源笔记 | 主路是内核 HTTP API（`POST /api/search/fullTextSearchBlock`），连不上时用 `siyuan.exe search -w … -f json -s N -- 词` 直接读工作空间 | 思源在运行（API）或装了 siyuan.exe（后备）；token 留空会自动从 `conf/conf.json` 读，且只发给本机地址 |
 | Obsidian | 官方命令行 `obsidian search:context query="…" format=json`（Obsidian 1.12.7+） | Obsidian 在运行，且 设置 › 常规 里打开了「命令行界面」 |
-| Dinox | 本机 `dino`（`dino note search … --format json`），用 node 直接跑 | 装了 `@dinoxx/dinox-cli` 并登录过 |
+| Dinox | 本机 `dino`（`dino note search --format json --limit N -- 词`），用 node 直接跑 | 装了 `@dinoxx/dinox-cli` 并登录过 |
 
 本机实测时发现：思源内核的全文检索接口偶尔对中文关键词返回 0 条（同一个工作空间里的条目用 `siyuan.exe search` 能搜到，换一个内核端口又正常）。所以「API 说没有」时插件会再用 `siyuan.exe` 确认一次，以命令行的结果为准：宁可多花半秒，也不把「没搜到」当成真的。这一点写在源码 `src/sources/siyuan.h` 里。
 
@@ -45,7 +45,7 @@ Win顺 的一个命令同时搜 **思源笔记 + Obsidian + Dinox**，三处结�
 - 通用：最多显示几条（默认 20，按来源三等分）、单源超时（默认 2500 ms）。
 - 「测试连接」会把三个来源各测一遍（思源内核 + siyuan.exe、Obsidian CLI + 仓库、dino + 本地库），报 ✓/✗ 和耗时。
 
-设置存在 `WinShun.ini` 的 `[Plugin.tabortao.note-search]` 段。**API token 以明文存进 WinShun.ini**（Win顺 的 `updateSettings` 不收 `password` 型字段，想能在窗口里保存就只能用 `text`）；不想让它进 INI 就留空，插件会从思源的 `conf/conf.json` 读。
+设置存在 `WinShun.ini` 的 `[Plugin.tabortao.note-search]` 段。**API token 以明文存进 WinShun.ini**（Win顺 的 `updateSettings` 不收 `password` 型字段，想能在窗口里保存就只能用 `text`）；不想让它进 INI 就留空，插件会从思源的 `conf/conf.json` 读 —— 那份只会发给本机内核，内核在另一台电脑时要自己填那台的 token。
 
 ## 权限
 
@@ -58,11 +58,14 @@ Win顺 的一个命令同时搜 **思源笔记 + Obsidian + Dinox**，三处结�
 
 不发任何网络请求到外部服务器；查询只读，不改三个软件的笔记和配置，也不会替用户启动常驻服务（Dinox.exe 只在按 Enter 打开一条笔记时才启动）。
 
+自动定位 exe 时只看系统登记的位置（`%LOCALAPPDATA%`、`%ProgramFiles%`、`PATH`、卸载登记里的安装路径），不扫盘符 —— 插着 U 盘也不会被跑到那里的 `siyuan.exe`。搜索词一律放在 `--` 之后，`-卡片` 这种以减号开头的词不会被当成命令行选项。
+
 ## 已知限制
 
 - 只搜正文索引：思源搜块、Obsidian 搜 Markdown 正文、Dinox 搜标题与摘要；附件、PDF、图片里的文字不搜。
 - Obsidian 的「更新时间」来自文件修改时间，仓库路径读不到时会没有这一项。
 - 思源的中文查询依赖 `siyuan.exe` 后备；只用内核 API 且思源没装命令行时，中文可能搜不到（见上）。
+- 思源装在可移动盘上时不会被自动使用（只认固定盘上的安装位置）；那种情况请在设置里直接填 `siyuan.exe` 的路径。
 - Dinox 的 Enter 依次尝试：已注册的 `dinoxapp://` 协议 → 直接启动 Dinox.exe 并传入笔记链接 → 导出 Markdown 打开。
 
 ## 源码与构建

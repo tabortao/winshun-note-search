@@ -7,6 +7,7 @@
 #include "dinox.h"
 #include "obsidian.h"
 #include "siyuan.h"
+#include "version.h"
 
 using winshun::Json;
 
@@ -242,8 +243,12 @@ Json kvItems(const Json& settings)
     } else {
         items.push_back(Json(kvAdd("思源内核", "没有探到（会改用 siyuan.exe）", "warn")));
     }
-    items.push_back(Json(kvAdd("思源 token", sy.token.empty() ? std::string("没有（API 会返回 401）")
-                                                              : std::string("已就绪"),
+    items.push_back(Json(kvAdd("思源 token",
+                               sy.token.empty()
+                                   ? (sy.localTokenWithheld
+                                          ? std::string("没有发送：地址不是本机，本机 token 不外发")
+                                          : std::string("没有（API 会返回 401，远程内核请自己填 token）"))
+                                   : std::string("已就绪"),
                                sy.token.empty() ? "warn" : "default")));
     items.push_back(Json(kvAdd("思源工作空间", sy.workspace, sy.workspace.empty() ? "warn" : "default")));
     items.push_back(Json(kvAdd("siyuan.exe", sy.cli, sy.cli.empty() ? "warn" : "default")));
@@ -367,12 +372,12 @@ Json Panel::windowSpec()
                                      {"value", Json(ns::settingBool(settings, K_SIYUAN_ON, true))}}));
     siyuan.push_back(node("input", {{"id", Json(K_SIYUAN_URL)},
                                     {"label", Json("内核地址")},
-                                    {"description", Json("留空自动探测（~/.config/siyuan/port.json，再试 6806）")},
+                                    {"description", Json("留空自动探测本机端口（~/.config/siyuan/port.json，再试 6806）；填别的机器的地址时，下面的 token 必须自己填")},
                                     {"placeholder", Json("http://127.0.0.1:6806")},
                                     {"value", Json(ns::settingText(settings, K_SIYUAN_URL))}}));
     siyuan.push_back(node("input", {{"id", Json(K_SIYUAN_TOKEN)},
                                     {"label", Json("API token")},
-                                    {"description", Json("留空则从工作空间 conf/conf.json 的 api.token 读；会以明文存进 WinShun.ini")},
+                                    {"description", Json("留空则从本机 conf/conf.json 的 api.token 读，并且只发给 127.0.0.1 / localhost；内核地址是别的机器时必须在这里填 token。填了会以明文存进 WinShun.ini")},
                                     {"placeholder", Json("留空自动读 conf.json")},
                                     {"value", Json(ns::settingText(settings, K_SIYUAN_TOKEN))}}));
     siyuan.push_back(node("input", {{"id", Json(K_SIYUAN_WORKSPACE)},
@@ -505,7 +510,7 @@ Json Panel::windowSpec()
     return Json(Json::Object {
         {"id", Json("main")},
         {"title", Json("笔记搜索 · 设置")},
-        {"subtitle", Json("tabortao.note-search 0.1.0")},
+        {"subtitle", Json("tabortao.note-search " NS_VERSION)},
         {"icon", Json("ph:books")},
         {"width", Json(780)},
         {"height", Json(760)},

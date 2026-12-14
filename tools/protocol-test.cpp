@@ -20,6 +20,10 @@
 // <winsock.h> (which would collide).
 #include "common.h"
 #include "merge.h"
+#include "sources/dinox.h"
+#include "sources/obsidian.h"
+#include "sources/siyuan.h"
+#include "version.h"
 #include "winshun.h"
 
 #include <windows.h>
@@ -28,6 +32,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cwchar>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -625,6 +630,36 @@ struct Run {
     }
 };
 
+// The version Explorer and the task manager show, straight out of the exe's
+// VS_VERSION_INFO — the one thing the settings window and plugin.json can drift
+// away from without anyone noticing.
+std::string exeFileVersion(const std::wstring& exe)
+{
+    DWORD ignored = 0;
+    const DWORD size = ::GetFileVersionInfoSizeW(exe.c_str(), &ignored);
+    if (size == 0)
+        return {};
+    std::vector<unsigned char> block(size);
+    if (!::GetFileVersionInfoW(exe.c_str(), 0, size, block.data()))
+        return {};
+    struct Translation {
+        WORD language;
+        WORD codePage;
+    };
+    Translation* translation = nullptr;
+    UINT length = 0;
+    if (!::VerQueryValueW(block.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translation), &length)
+        || length < sizeof(Translation))
+        return {};
+    wchar_t key[64] = {};
+    std::swprintf(key, 64, L"\\StringFileInfo\\%04x%04x\\FileVersion", translation[0].language,
+                  translation[0].codePage);
+    wchar_t* text = nullptr;
+    if (!::VerQueryValueW(block.data(), key, reinterpret_cast<void**>(&text), &length) || !text)
+        return {};
+    return winshun::utf8(std::wstring(text));
+}
+
 Json manifestOf(const std::wstring& exe)
 {
     const std::wstring folder = exe.substr(0, exe.find_last_of(L"\\/"));
@@ -670,7 +705,10 @@ static void scenarioManifest(const std::wstring& exe)
     if (!manifest.isObject())
         return;
     check(manifest["id"].toString() == "tabortao.note-search", "id 不是 tabortao.note-search");
-    check(manifest["version"].toString() == "0.1.0", "version 不是 0.1.0");
+    check(manifest["version"].toString() == NS_VERSION,
+          std::string("plugin.json 的 version 是 ") + manifest["version"].toString() + "，代码里是 " NS_VERSION);
+    check(exeFileVersion(exe) == NS_VERSION,
+          "exe 的版本资源是 \"" + exeFileVersion(exe) + "\"，应该是 \"" NS_VERSION "\"（src/version.rc）");
     check(manifest["author"].toString() == "tabortao", "author 不是 tabortao");
     check(manifest["license"].toString() == "MIT", "license 不是 MIT");
     check(manifest["homepage"].toString() == "https://github.com/tabortao/winshun-note-search", "homepage 不对");
@@ -950,12 +988,14 @@ static void scenarioSources(const std::wstring& exe)
 
     const std::string args = stubArgs();
     std::printf("      stub 收到的参数：\n%s", args.c_str());
-    check(args.find("siyuan: search 项目管理 -w ") != std::string::npos, "思源没有把关键词交给 siyuan search");
-    check(args.find("-f json -s ") != std::string::npos, "思源命令行没有带 -f json -s");
+    check(args.find("siyuan: search -w ") != std::string::npos && args.find("-f json -s ") != std::string::npos
+              && args.find("-- 项目管理") != std::string::npos,
+          "思源命令行的参数不对（选项在前、关键词在 -- 之后）");
     check(args.find("obsidian: vault=TestVault search:context query=项目管理 format=json limit=") != std::string::npos,
           "Obsidian 的参数不对（vault= 要在最前、format=json 在命令名之后）");
-    check(args.find("dinox: note search 项目管理 --format json --limit ") != std::string::npos,
-          "dino 的参数不对");
+    check(args.find("dinox: note search --format json --limit ") != std::string::npos
+              && args.find("-- 项目管理") != std::string::npos,
+          "dino 的参数不对（选项在前、关键词在 -- 之后）");
     check(args.find("--select") == std::string::npos, "给 dino 传了 --select（3.5.2 会把字段滤掉）");
 
     // 详情面板：带着来源与正文
@@ -1027,6 +1067,96 @@ static void scenarioKernelZero(const std::wstring& exe)
     }
     run.close();
     kernel.close();
+}
+
+// 关键词以 - 开头：三条命令行都要把它当「参数」，不是「选项」。
+static void scenarioDashKeyword(const std::wstring& exe)
+{
+    stubModes("ok", "ok", "ok");
+    Run run;
+    if (!run.up(exe, settings()))
+        return;
+    if (!run.query("-卡片", "keyword")) {
+        run.close();
+        return;
+    }
+    const Json::Array& items = run.items();
+    check(sourceRows(items) == 6, "-卡片 的结果不是 6 条（某个来源把它当成了选项）");
+    check(!anyTitle(items, "这次没搜成"), "前导减号的关键词被当成了命令行选项");
+    const std::string args = stubArgs();
+    std::printf("      stub 收到的参数：\n%s", args.c_str());
+    check(args.find("siyuan: search -w ") != std::string::npos && args.find("-- -卡片") != std::string::npos,
+          "思源的搜索词没有放在 -- 之后");
+    check(args.find("dinox: note search --format json --limit ") != std::string::npos
+              && args.find("--limit 7 -- -卡片") != std::string::npos,
+          "dino 的搜索词没有放在 -- 之后");
+    check(args.find("query=-卡片") != std::string::npos,
+          "Obsidian 的搜索词不是 query=… 形式（那边用 kv，本来就不会被当成选项）");
+    run.close();
+}
+
+// 从本机 conf.json 读到的 token 只能发给本机内核；远程地址要用户自己填。
+static void scenarioLocalToken(const std::wstring&)
+{
+    struct Case {
+        const char* base;
+        bool allowed;
+    };
+    const Case cases[] = {
+        {"http://127.0.0.1:6806", true},      {"http://127.0.0.2:6806", true},
+        {"http://localhost:6806", true},      {"http://[::1]:6806", true},
+        {"http://192.168.1.20:6806", false},  {"http://10.0.0.5:6806", false},
+        {"http://notes.example.com", false},  {"https://notes.example.com", false},
+        {"http://127.evil.example:6806", false}, // 名字，不是地址
+    };
+    for (const Case& c : cases)
+        check(sy::tokenAllowedFor(c.base) == c.allowed, std::string("token 该不该发弄错了：") + c.base);
+
+    // 端到端：测试用的工作空间里放一份 conf.json，看 build() 怎么处理。
+    const std::wstring confDir = tempDir() + L"\\conf";
+    ::CreateDirectoryW(confDir.c_str(), nullptr);
+    writeFile(confDir + L"\\conf.json", "{\"api\":{\"token\":\"local-secret\"}}");
+
+    const sy::Test onLocal = sy::test(settings({{"siyuanUrl", Json("http://127.0.0.1:1")}, {"siyuanToken", Json("")}}));
+    check(onLocal.conn.token == "local-secret", "本机地址没有拿到 conf.json 里的 token");
+    check(!onLocal.conn.localTokenWithheld, "本机地址不该标记成「没有发送」");
+
+    const sy::Test onRemote =
+        sy::test(settings({{"siyuanUrl", Json("http://10.255.255.1:6806")}, {"siyuanToken", Json("")}}));
+    check(onRemote.conn.token.empty(), "本机 conf.json 的 token 被发给了别的地址");
+    check(onRemote.conn.localTokenWithheld, "远程地址没有标记「本机 token 未发送」");
+    check(onRemote.api.error.find("没有发送") != std::string::npos, "这时的错误没说明 token 为什么没发");
+
+    const sy::Test onTyped =
+        sy::test(settings({{"siyuanUrl", Json("http://10.255.255.1:6806")}, {"siyuanToken", Json("remote-token")}}));
+    check(onTyped.conn.token == "remote-token", "手填的 token 没有保留");
+}
+
+// 设置窗口的线程和搜索线程共用三个连接缓存：这里真的并发读一遍。
+static void scenarioCacheThreads(const std::wstring&)
+{
+    stubModes("ok", "ok", "ok");
+    const Json value = settings();
+    std::atomic_int bad{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([&value, &bad, t] {
+            for (int i = 0; i < 8; ++i) {
+                const bool refresh = i == 0; // 每个线程一定要撞一次「重建」
+                if (sy::connection(value, refresh).cli.empty())
+                    ++bad;
+                if (!ob::connection(value, refresh).hasCli())
+                    ++bad;
+                if (!dx::locate(value, refresh).ok())
+                    ++bad;
+                (void)t;
+            }
+        });
+    }
+    for (std::thread& worker : workers)
+        worker.join();
+    check(bad.load() == 0, "并发取缓存时有的线程拿到了空结果");
+    std::printf("      4 个线程 × 8 轮，三个缓存都没有拿到空结果\n");
 }
 
 // 一个来源失败：其余照常，末尾有可执行的提示；全部失败：只有提示行。
@@ -1317,6 +1447,8 @@ static void scenarioSettingsWindow(const std::wstring& exe)
     check(run.host.waitTool("ui_open", arguments, 5000), "没有调 ui_open");
     std::string why;
     check(checkUiTree(arguments, why), "界面树没通过宿主校验：" + why);
+    check(arguments.dump().find(std::string("tabortao.note-search ") + NS_VERSION) != std::string::npos,
+          "设置窗口标题下面写的不是 " NS_VERSION "（应该来自 src/version.h）");
 
     const std::string body = arguments.dump();
     for (const char* id : {"siyuanOn", "siyuanUrl", "siyuanToken", "obsidianVault", "obsidianCli",
@@ -1408,6 +1540,25 @@ static void scenarioSettingsWindow(const std::wstring& exe)
         check(text.find("仓库 TestVault") != std::string::npos, "测试没有读到 stub 的仓库名");
     }
     run.close();
+}
+
+// 真机：siyuan.exe 的自动定位。装在本机任何位置都行，但必须落在固定盘上
+// （以前会扫 C:..H:，U 盘上的 \Program Files\SiYuan 也会被跑到）。
+static void scenarioRealDiscover(const std::wstring&)
+{
+    const Json value = settings({{"siyuanUrl", Json("")}, {"siyuanToken", Json("")},
+                                  {"siyuanWorkspace", Json(winshun::utf8(tempDir() + L"\\nothing-here"))},
+                                  {"siyuanCli", Json("")}});
+    const sy::Test test = sy::test(value);
+    if (test.conn.cli.empty()) {
+        std::printf("      本机没装思源，跳过\n");
+        return;
+    }
+    const std::wstring cli = winshun::wide(test.conn.cli);
+    std::printf("      siyuan.exe = %s\n", test.conn.cli.c_str());
+    const std::wstring drive = cli.size() > 1 && cli[1] == L':' ? cli.substr(0, 2) : std::wstring();
+    const UINT kind = drive.empty() ? DRIVE_UNKNOWN : ::GetDriveTypeW(drive.c_str());
+    check(kind == DRIVE_FIXED, "siyuan.exe 落在了可移动盘或未知盘上（不该扫盘符）");
 }
 
 // 本机真机：三个真实来源。--offline 会跳过。
@@ -1610,6 +1761,9 @@ int main(int argc, char** argv)
     run("protocol", scenarioProtocol, exe);
     run("hint", scenarioHint, exe);
     run("sources", scenarioSources, exe);
+    run("dash-keyword", scenarioDashKeyword, exe);
+    run("local-token", scenarioLocalToken, exe);
+    run("cache-threads", scenarioCacheThreads, exe);
     run("kernel", scenarioKernel, exe);
     run("kernel-zero", scenarioKernelZero, exe);
     run("obsidian-nomatch", scenarioObsidianNoMatch, exe);
@@ -1620,6 +1774,7 @@ int main(int argc, char** argv)
     run("actions", scenarioActions, exe);
     run("settings-window", scenarioSettingsWindow, exe);
     if (!offline) {
+        run("real-discover", scenarioRealDiscover, exe);
         run("real", scenarioReal, exe);
         run("real-nomatch", scenarioRealNoMatch, exe);
         run("real-off", scenarioRealOff, exe);

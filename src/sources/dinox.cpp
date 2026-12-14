@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstring>
 #include <cwchar>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -31,19 +32,24 @@ std::wstring nodeExe(const std::string& configured)
     const std::wstring npm = ns::appData();
     const std::wstring local = ns::localAppData();
     const std::wstring programFiles = ns::envDir(L"PROGRAMFILES");
+    // Auto-detected programs have to live on a fixed disk: a stick or a share
+    // that happens to hold the same folder is not the app the user installed.
+    auto fixedOnly = [](const std::wstring& found) {
+        return !found.empty() && ns::onFixedDrive(found) ? found : std::wstring();
+    };
     for (const std::wstring& dir : {npm, local}) {
         if (!dir.empty()) {
-            if (const std::wstring found = ns::findIn(dir + L"\\npm", {L"node.exe"}); !found.empty())
+            if (const std::wstring found = fixedOnly(ns::findIn(dir + L"\\npm", {L"node.exe"})); !found.empty())
                 return found;
         }
     }
-    if (const std::wstring found = ns::findIn(programFiles + L"\\nodejs", {L"node.exe"}); !found.empty())
+    if (const std::wstring found = fixedOnly(ns::findIn(programFiles + L"\\nodejs", {L"node.exe"})); !found.empty())
         return found;
-    if (const std::wstring found = ns::findIn(local + L"\\Programs\\nodejs", {L"node.exe"}); !found.empty())
+    if (const std::wstring found = fixedOnly(ns::findIn(local + L"\\Programs\\nodejs", {L"node.exe"})); !found.empty())
         return found;
-    if (const std::wstring found = ns::findIn(local + L"\\Volta\\bin", {L"node.exe"}); !found.empty())
+    if (const std::wstring found = fixedOnly(ns::findIn(local + L"\\Volta\\bin", {L"node.exe"})); !found.empty())
         return found;
-    return ns::findOnPath({L"node.exe"});
+    return fixedOnly(ns::findOnPath({L"node.exe"}));
 }
 
 std::wstring cliScript()
@@ -53,7 +59,7 @@ std::wstring cliScript()
     const wchar_t* tail = L"\\node_modules\\@dinoxx\\dinox-cli\\dist\\dinox.js";
     for (const std::wstring& base : {appdata + L"\\npm", local + L"\\npm"}) {
         const std::wstring path = base + tail;
-        if (ns::isFile(path))
+        if (ns::isFile(path) && ns::onFixedDrive(path))
             return path;
     }
     return {};
@@ -94,7 +100,7 @@ Cli resolve(const Json& settings, const std::wstring& script = {})
         const std::wstring node = nodeExe(ns::settingText(settings, "dinoxNode"));
         if (node.empty()) {
             const std::wstring shim = ns::findIn(ns::appData() + L"\\npm", {L"dinox.cmd"});
-            if (!shim.empty())
+            if (!shim.empty() && ns::onFixedDrive(shim))
                 return classify(shim);
             cli.mode = Cli::Mode::None;
             cli.display.clear();
@@ -107,7 +113,9 @@ Cli resolve(const Json& settings, const std::wstring& script = {})
     return cli;
 }
 
+// Reached by search threads and by the settings window's worker; guarded.
 struct Cache {
+    std::mutex mutex;
     std::string key;
     Cli cli;
     std::chrono::steady_clock::time_point at{};
@@ -141,11 +149,12 @@ Cli locateFresh(const Json& settings)
             return cli;
     }
     if (const std::wstring shim = ns::findIn(ns::appData() + L"\\npm", {L"dinox.cmd"});
-        !shim.empty())
+        !shim.empty() && ns::onFixedDrive(shim))
         return classify(shim);
-    if (const std::wstring exe = ns::findOnPath({L"dinox.exe"}); !exe.empty())
+    if (const std::wstring exe = ns::findOnPath({L"dinox.exe"}); !exe.empty() && ns::onFixedDrive(exe))
         return classify(exe);
-    if (const std::wstring shim = ns::findOnPath({L"dinox.cmd", L"dinox.bat"}); !shim.empty())
+    if (const std::wstring shim = ns::findOnPath({L"dinox.cmd", L"dinox.bat"});
+        !shim.empty() && ns::onFixedDrive(shim))
         return classify(shim);
     return cli;
 }
@@ -196,13 +205,16 @@ std::string suggested(const Json& answer)
 
 void runSearch(const Cli& cli, const std::string& keyword, int limit, int timeoutMs, ns::Outcome& out)
 {
+    // Options first, keyword last behind `--`: otherwise a keyword that starts
+    // with `-` is parsed as an option (dino note search "-卡片" -> unknown option).
     std::vector<std::wstring> args = prefix(cli);
     args.push_back(L"note");
     args.push_back(L"search");
-    args.push_back(winshun::wide(keyword));
     for (const wchar_t* part : {L"--format", L"json", L"--limit"})
         args.push_back(part);
     args.push_back(std::to_wstring(limit));
+    args.push_back(L"--");
+    args.push_back(winshun::wide(keyword));
 
     std::string raw, err;
     DWORD code = 0;
@@ -321,7 +333,7 @@ std::wstring appFromUninstall()
             if (display.find(L"Dinox") != std::wstring::npos) {
                 const std::wstring exe = ns::iconPath(value(L"DisplayIcon"));
                 ::RegCloseKey(entry);
-                if (!exe.empty() && ns::isFile(exe)) {
+                if (!exe.empty() && ns::isFile(exe) && ns::onFixedDrive(exe)) {
                     ::RegCloseKey(key);
                     return exe;
                 }
@@ -343,18 +355,27 @@ Cli locate(const Json& settings, bool refresh)
     const std::string key = ns::settingText(settings, "dinoxCli") + "\n"
         + ns::settingText(settings, "dinoxNode");
     auto& store = cache();
-    const auto now = std::chrono::steady_clock::now();
-    if (!refresh && !store.key.empty() && store.key == key && now - store.at < CLI_TTL)
-        return store.cli;
-    store.cli = locateFresh(settings);
-    store.key = key;
-    store.at = now;
-    return store.cli;
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (!refresh && !store.key.empty() && store.key == key && now - store.at < CLI_TTL)
+            return store.cli;
+    }
+    Cli fresh = locateFresh(settings);
+    const auto at = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.cli = fresh;
+        store.key = key;
+        store.at = at;
+    }
+    return fresh;
 }
 
 void forget()
 {
     auto& store = cache();
+    std::lock_guard<std::mutex> lock(store.mutex);
     store.key.clear();
     store.at = {};
 }
@@ -504,7 +525,8 @@ std::wstring appExe(const Json& settings)
         if (base.empty())
             continue;
         for (const wchar_t* sub : {L"\\Dinox", L"\\Programs\\Dinox"}) {
-            if (const std::wstring found = ns::findIn(base + sub, {L"Dinox.exe"}); !found.empty())
+            const std::wstring found = ns::findIn(base + sub, {L"Dinox.exe"});
+            if (!found.empty() && ns::onFixedDrive(found))
                 return found;
         }
     }

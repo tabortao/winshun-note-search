@@ -6,7 +6,7 @@
     "zh": "笔记搜索",
     "en": "Note search"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": {
     "zh": "输入 bjss / biji / notes + 关键词，同时搜思源笔记、Obsidian 和 Dinox，结果合并成一个列表，Enter 在对应软件里打开",
     "en": "Search SiYuan, Obsidian and Dinox at once with bjss / biji / notes + words; the hits are merged into one list, Enter opens it in its own app"

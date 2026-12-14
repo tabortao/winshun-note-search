@@ -29,9 +29,9 @@ bjss 项目管理
 
 | 来源 | 主路径 | 后备 |
 |---|---|---|
-| 思源笔记 | 内核 HTTP API `POST /api/search/fullTextSearchBlock`（端口从 `~/.config/siyuan/port.json` 探测，token 从工作空间 `conf/conf.json` 读） | `siyuan.exe search <词> -w <工作空间> -f json` |
+| 思源笔记 | 内核 HTTP API `POST /api/search/fullTextSearchBlock`（端口从 `~/.config/siyuan/port.json` 探测；token 从工作空间 `conf/conf.json` 读，且**只发给本机地址**） | `siyuan.exe search -w <工作空间> -f json -s N -- <词>` |
 | Obsidian | 官方 CLI（Obsidian 1.12.7+）：`obsidian search:context query="…" format=json`，输出选项放在命令名之后 | — |
-| Dinox | 本机 `dino`：`dino note search <词> --format json`，用 node 直接跑（绕开 cmd 的中文乱码） | — |
+| Dinox | 本机 `dino`：`dino note search --format json --limit N -- <词>`，用 node 直接跑（绕开 cmd 的中文乱码） | — |
 
 打开方式：思源用 `siyuan://blocks/<id>`；Obsidian 用 `obsidian open path=…`（失败退回 `obsidian://open?vault=…&file=…`）；Dinox 依次尝试已注册的 `dinoxapp://` 协议、带链接启动 `Dinox.exe`、导出 Markdown。
 
@@ -86,6 +86,8 @@ Win顺 设置 › 插件 › 从压缩包安装，选打好的 `tabortao.note-se
 - 只搜正文索引：思源搜块、Obsidian 搜 Markdown 正文、Dinox 搜标题与摘要；附件、PDF、图片里的文字不搜。
 - Obsidian 需要 1.12.7+ 且在运行、并打开「命令行界面」；`Obsidian.exe` 没有 stdout，插件默认用同目录的 `Obsidian.com`。
 - Dinox 的 `--select` 在 3.5.2 上会把字段滤掉，所以不传它，用默认 payload。
-- API token 只能在设置窗口里以 `text` 保存（会明文进 `WinShun.ini`）；不想这样留空即可，插件会读 `conf/conf.json`。
+- API token 只能在设置窗口里以 `text` 保存（会明文进 `WinShun.ini`）；不想这样留空即可，插件会读 `conf/conf.json` —— 但那份只发给本机地址，内核在另一台机器时要自己填。
+- 思源、Dinox 的搜索词都放在 `--` 之后（选项在前），所以 `-卡片` 这种以减号开头的词不会被当成命令行选项；Obsidian 用 `query=…` 的键值形式，本来就不会混。
+- `siyuan.exe` / `Obsidian` / `Dinox.exe` 只从系统登记的位置找（`%LOCALAPPDATA%`、`%ProgramFiles%`、注册表、`PATH`），不扫盘符。
 
 版本历史见 [ChangeLog.md](ChangeLog.md)，许可 [MIT](LICENSE)，作者 tabortao。

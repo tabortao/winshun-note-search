@@ -18,7 +18,11 @@ namespace {
 
 // ---------------------------------------------------------------- caches
 
+// Three search threads and the settings window's worker all reach these caches,
+// so every read and write of them is under `mutex`; building a connection is slow
+// (network, process start) and happens outside the lock.
 struct Cache {
+    std::mutex mutex;
     std::string key;
     Conn conn;
     std::chrono::steady_clock::time_point at{};
@@ -31,6 +35,7 @@ Cache& cache()
 }
 
 struct BooksCache {
+    std::mutex mutex;
     std::string key;
     std::map<std::string, std::string> names;
     std::chrono::steady_clock::time_point at{};
@@ -115,9 +120,12 @@ bool probe(const std::string& base, const std::string& token)
 std::map<std::string, std::string> notebooksApi(const Conn& conn, int timeoutMs)
 {
     auto& store = books();
-    const auto now = std::chrono::steady_clock::now();
-    if (store.key == conn.base && !store.names.empty() && now - store.at < BOOKS_TTL)
-        return store.names;
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (store.key == conn.base && !store.names.empty() && now - store.at < BOOKS_TTL)
+            return store.names;
+    }
     Json answer;
     ns::Failure fail;
     std::map<std::string, std::string> names;
@@ -128,9 +136,12 @@ std::map<std::string, std::string> notebooksApi(const Conn& conn, int timeoutMs)
                 names[id] = ns::plain(book["name"].toString());
         }
     }
-    store.key = conn.base;
-    store.names = names;
-    store.at = now;
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.key = conn.base;
+        store.names = names;
+        store.at = std::chrono::steady_clock::now();
+    }
     return names;
 }
 
@@ -177,15 +188,18 @@ bool apiSearch(const Conn& conn, const std::string& keyword, int limit, int time
 bool cliSearch(const Conn& conn, const std::string& keyword, int limit, int timeoutMs,
                std::vector<Json>& blocks, long long& total, ns::Failure& fail)
 {
+    // Flags first, keyword last after `--`: a keyword that starts with `-` would
+    // otherwise be read as a flag (siyuan search "-卡片" -> unknown shorthand).
     const std::vector<std::wstring> args = {
         L"search",
-        winshun::wide(keyword),
         L"-w",
         winshun::wide(conn.workspace),
         L"-f",
         L"json",
         L"-s",
         std::to_wstring(limit),
+        L"--",
+        winshun::wide(keyword),
     };
     std::string out, err;
     DWORD code = 0;
@@ -273,10 +287,14 @@ Conn build(const Json& settings)
     const std::string explicitBase = ns::settingText(settings, "siyuanUrl");
     conn.explicitBase = !explicitBase.empty();
     conn.workspace = workspacePath(ns::settingText(settings, "siyuanWorkspace"));
-    conn.token = ns::settingText(settings, "siyuanToken");
-    conn.explicitToken = !conn.token.empty();
-    if (conn.token.empty())
-        conn.token = tokenFromConf(conn.workspace);
+    // Two tokens: the one the user typed, and the one this machine's conf.json
+    // holds. The second belongs to the local kernel only — it must not travel to
+    // an address the user entered ("another computer"), where it would be
+    // someone else's HTTP request to read.
+    const std::string typedToken = ns::trim(ns::settingText(settings, "siyuanToken"));
+    const std::string localToken = typedToken.empty() ? tokenFromConf(conn.workspace) : std::string();
+    conn.explicitToken = !typedToken.empty();
+    conn.token = typedToken;
     conn.cli = cliPath(ns::settingText(settings, "siyuanCli"));
 
     std::vector<std::string> candidates;
@@ -294,22 +312,39 @@ Conn build(const Json& settings)
         }
         candidates.push_back("http://127.0.0.1:6806");
     }
+    bool withheld = false;
     for (const std::string& candidate : candidates) {
         std::string host;
         int port = 0;
-        if (ns::splitBase(candidate, host, port) && !ns::tcpAccept(host, port, conn.explicitBase ? 300 : 40))
+        const bool split = ns::splitBase(candidate, host, port);
+        const bool local = split && ns::isLoopbackHost(host); // == tokenAllowedFor(candidate)
+        const std::string token = conn.explicitToken ? conn.token : (local ? localToken : std::string());
+        if (!conn.explicitToken && !local && !localToken.empty())
+            withheld = true;
+        if (split && !ns::tcpAccept(host, port, conn.explicitBase ? 300 : 40))
             continue; // nothing listens: no point asking WinHTTP, which waits seconds
         const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = probe(candidate, conn.token);
+        const bool ok = probe(candidate, token);
         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  std::chrono::steady_clock::now() - t0)
                                  .count();
-        winshun::debug("siyuan: probe " + candidate + (ok ? " ok " : " - ") + std::to_string(ms) + " ms");
+        winshun::debug("siyuan: probe " + candidate + (ok ? " ok " : " - ") + std::to_string(ms) + " ms"
+                       + (token.empty() && !local ? " (no token: not a loopback address)" : ""));
         if (ok) {
             conn.base = candidate;
+            conn.token = token;
             break;
         }
     }
+    if (conn.base.empty()) {
+        // Nothing answered; keep the token for the settings window to report on,
+        // but only when the address is local or the user typed it themselves.
+        std::string host;
+        int port = 0;
+        const bool local = ns::splitBase(conn.explicitAddress, host, port) && ns::isLoopbackHost(host);
+        conn.token = conn.explicitToken ? typedToken : (local || !conn.explicitBase ? localToken : std::string());
+    }
+    conn.localTokenWithheld = withheld && conn.token.empty();
     winshun::debug("siyuan: base=" + (conn.base.empty() ? "(none)" : conn.base)
                    + " token=" + (conn.token.empty() ? "(none)" : "(set)")
                    + " workspace=" + (conn.workspace.empty() ? "(none)" : conn.workspace)
@@ -392,6 +427,13 @@ std::string workspacePath(const std::string& setting)
     return {};
 }
 
+bool tokenAllowedFor(const std::string& base)
+{
+    std::string host;
+    int port = 0;
+    return ns::splitBase(base, host, port) && ns::isLoopbackHost(host);
+}
+
 std::string tokenFromConf(const std::string& workspace)
 {
     std::vector<std::wstring> paths;
@@ -409,6 +451,57 @@ std::string tokenFromConf(const std::string& workspace)
     return {};
 }
 
+// Where SiYuan is installed, according to the uninstall entry the installer
+// writes (DisplayIcon -> <安装目录>\SiYuan.exe,0). Works for any drive without
+// guessing at one.
+std::wstring installDirFromRegistry()
+{
+    struct Root {
+        HKEY key;
+        const wchar_t* sub;
+    };
+    const Root roots[] = {
+        {HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_LOCAL_MACHINE, L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+    };
+    for (const Root& root : roots) {
+        HKEY key = nullptr;
+        if (::RegOpenKeyExW(root.key, root.sub, 0, KEY_READ, &key) != ERROR_SUCCESS)
+            continue;
+        std::wstring found;
+        for (DWORD index = 0; found.empty(); ++index) {
+            wchar_t name[512] = {};
+            DWORD length = 512;
+            if (::RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS)
+                break;
+            HKEY entry = nullptr;
+            if (::RegOpenKeyExW(key, name, 0, KEY_READ, &entry) != ERROR_SUCCESS)
+                continue;
+            auto value = [entry](const wchar_t* field) {
+                wchar_t buffer[1024] = {};
+                DWORD size = sizeof buffer;
+                if (::RegQueryValueExW(entry, field, nullptr, nullptr, reinterpret_cast<BYTE*>(buffer), &size)
+                    != ERROR_SUCCESS)
+                    return std::wstring();
+                return std::wstring(buffer);
+            };
+            const std::wstring display = value(L"DisplayName");
+            if (display.find(L"SiYuan") != std::wstring::npos || display.find(L"思源") != std::wstring::npos) {
+                const std::wstring icon = ns::iconPath(value(L"DisplayIcon"));
+                const std::size_t slash = icon.find_last_of(L"\\/");
+                if (slash != std::wstring::npos && slash > 2)
+                    found = icon.substr(0, slash);
+            }
+            ::RegCloseKey(entry);
+        }
+        ::RegCloseKey(key);
+        if (!found.empty())
+            return found;
+    }
+    return {};
+}
+
 std::string cliPath(const std::string& setting)
 {
     std::string wanted = ns::trim(setting);
@@ -418,16 +511,16 @@ std::string cliPath(const std::string& setting)
         return wanted;
 
     wchar_t found[MAX_PATH * 4];
-    if (::SearchPathW(nullptr, L"siyuan.exe", nullptr, static_cast<DWORD>(std::size(found)), found, nullptr) > 0)
-        return winshun::utf8(std::wstring(found));
-
-    const std::wstring relative = L"\\Program Files\\SiYuan\\resources\\kernel\\siyuan.exe";
-    for (wchar_t letter = L'C'; letter <= L'H'; ++letter) {
-        const std::wstring path = std::wstring(1, letter) + L":" + relative;
-        if (ns::isFile(path))
+    if (::SearchPathW(nullptr, L"siyuan.exe", nullptr, static_cast<DWORD>(std::size(found)), found, nullptr) > 0) {
+        const std::wstring path(found);
+        if (ns::onFixedDrive(path))
             return winshun::utf8(path);
     }
 
+    // Only places the system itself names. Scanning C:..H:\Program Files would
+    // run whatever a second drive or a plugged-in stick happens to hold, with no
+    // user action beyond typing a keyword; the uninstall entry covers installs
+    // on other drives (F:\Program Files\SiYuan, say) and comes from the system.
     struct Env {
         const wchar_t* name;
         std::vector<std::wstring> subdirs;
@@ -443,9 +536,15 @@ std::string cliPath(const std::string& setting)
             continue;
         for (const std::wstring& sub : env.subdirs) {
             const std::wstring path = root + sub + L"\\resources\\kernel\\siyuan.exe";
-            if (ns::isFile(path))
+            if (ns::isFile(path) && ns::onFixedDrive(path))
                 return winshun::utf8(path);
         }
+    }
+
+    if (const std::wstring install = installDirFromRegistry(); !install.empty()) {
+        const std::wstring path = install + L"\\resources\\kernel\\siyuan.exe";
+        if (ns::isFile(path) && ns::onFixedDrive(path))
+            return winshun::utf8(path);
     }
     return {};
 }
@@ -456,24 +555,38 @@ Conn connection(const Json& settings, bool refresh)
         + ns::settingText(settings, "siyuanToken") + "\n" + ns::settingText(settings, "siyuanWorkspace") + "\n"
         + ns::settingText(settings, "siyuanCli");
     auto& store = cache();
-    const auto now = std::chrono::steady_clock::now();
-    if (!refresh && !store.key.empty() && store.key == key && now - store.at < CONN_TTL)
-        return store.conn;
-    store.conn = build(settings);
-    store.key = key;
-    store.at = now;
-    return store.conn;
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (!refresh && !store.key.empty() && store.key == key && now - store.at < CONN_TTL)
+            return store.conn;
+    }
+    Conn fresh = build(settings);
+    const auto at = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.conn = fresh;
+        store.key = key;
+        store.at = at;
+    }
+    return fresh;
 }
 
 void forget()
 {
     auto& store = cache();
-    store.key.clear();
-    store.at = {};
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.key.clear();
+        store.at = {};
+    }
     auto& booksStore = books();
-    booksStore.names.clear();
-    booksStore.key.clear();
-    booksStore.at = {};
+    {
+        std::lock_guard<std::mutex> lock(booksStore.mutex);
+        booksStore.names.clear();
+        booksStore.key.clear();
+        booksStore.at = {};
+    }
 }
 
 // ---------------------------------------------------------------- test
@@ -508,6 +621,8 @@ Test test(const Json& settings)
                 out.api.detail = "内核 " + version;
             }
         }
+    } else if (out.conn.localTokenWithheld) {
+        out.api.error = "这个地址不是本机，本机读到的 token 没有发送；请在设置里填它自己的 token";
     } else if (!out.conn.explicitAddress.empty()) {
         out.api.error = "连不上设置里填的 " + out.conn.explicitAddress;
     } else {

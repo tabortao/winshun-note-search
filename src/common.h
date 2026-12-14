@@ -123,5 +123,12 @@ bool httpPost(const std::string& url, const std::string& payload, const std::str
 // costing the HTTP client a connect timeout on every keystroke.
 bool tcpAccept(const std::string& host, int port, int timeoutMs);
 bool splitBase(const std::string& base, std::string& host, int& port);
+// 127.0.0.0/8, ::1, localhost. Used to decide whether a token that was read
+// from this machine's config may travel to that address at all.
+bool isLoopbackHost(const std::string& host);
+// A path on a fixed local disk. Programs found automatically have to be: a USB
+// stick (or a share) that happens to hold a look-alike folder is not the app the
+// user installed. A path the user typed is taken as it is.
+bool onFixedDrive(const std::wstring& path);
 
 } // namespace ns

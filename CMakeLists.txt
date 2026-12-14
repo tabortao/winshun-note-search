@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(tabortao_note_search VERSION 0.1.0 LANGUAGES CXX RC)
+project(tabortao_note_search VERSION 0.1.1 LANGUAGES CXX RC)
 
 set(PROJECT_AUTHOR "tabortao")
 set(PROJECT_HOMEPAGE "https://github.com/tabortao/winshun-note-search")
@@ -47,7 +47,7 @@ target_link_libraries(note-search PRIVATE note_core)
 # protocol-test drives the exe over the same pipes Win顺 uses; stub-cli stands
 # in for siyuan.exe / Obsidian.com / dino so the offline half needs no note app.
 add_executable(protocol-test tools/protocol-test.cpp)
-target_link_libraries(protocol-test PRIVATE note_core)
+target_link_libraries(protocol-test PRIVATE note_core version) # version: reads the exe's VS_VERSION_INFO
 
 add_executable(stub-cli tools/stub-cli.cpp)
 target_link_libraries(stub-cli PRIVATE note_core)

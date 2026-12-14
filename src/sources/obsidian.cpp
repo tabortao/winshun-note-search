@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <cctype>
 #include <string>
 #include <vector>
@@ -74,7 +75,7 @@ std::wstring fromRegistry()
             if (space != std::wstring::npos)
                 text.erase(space);
         }
-        if (!text.empty() && ns::isFile(text))
+        if (!text.empty() && ns::isFile(text) && ns::onFixedDrive(text))
             return text;
     }
     return {};
@@ -100,7 +101,8 @@ std::wstring obsidianExe()
         if (base.empty())
             continue;
         for (const wchar_t* sub : {L"\\Obsidian", L"\\Programs\\Obsidian"}) {
-            if (const std::wstring found = ns::findIn(base + sub, {L"Obsidian.exe"}); !found.empty())
+            const std::wstring found = ns::findIn(base + sub, {L"Obsidian.exe"});
+            if (!found.empty() && ns::onFixedDrive(found))
                 return found;
         }
     }
@@ -161,7 +163,10 @@ std::vector<Vault> vaults()
     return out;
 }
 
+// The settings window's worker and a search thread both come here, so the
+// fields are read and written under `mutex`; build() runs outside it.
 struct Cache {
+    std::mutex mutex;
     std::string key;
     Conn conn;
     std::chrono::steady_clock::time_point at{};
@@ -341,18 +346,27 @@ Conn connection(const Json& settings, bool refresh)
     const std::string key = ns::settingText(settings, "obsidianCli") + "\n"
         + ns::settingText(settings, "obsidianOutput") + "\n" + ns::settingText(settings, "obsidianVault");
     auto& store = cache();
-    const auto now = std::chrono::steady_clock::now();
-    if (!refresh && !store.key.empty() && store.key == key && now - store.at < CONN_TTL)
-        return store.conn;
-    store.conn = build(settings);
-    store.key = key;
-    store.at = now;
-    return store.conn;
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (!refresh && !store.key.empty() && store.key == key && now - store.at < CONN_TTL)
+            return store.conn;
+    }
+    Conn fresh = build(settings);
+    const auto at = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.conn = fresh;
+        store.key = key;
+        store.at = at;
+    }
+    return fresh;
 }
 
 void forget()
 {
     auto& store = cache();
+    std::lock_guard<std::mutex> lock(store.mutex);
     store.key.clear();
     store.at = {};
 }

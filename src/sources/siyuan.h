@@ -31,6 +31,9 @@ struct Conn {
     std::string explicitAddress; // what the user typed, for the error message
     std::string token;
     bool explicitToken = false; // the token setting had a value (else conf.json)
+    // conf.json's token was found but the address is not on this machine, so it
+    // was not sent: the settings window says so instead of showing a silent 401.
+    bool localTokenWithheld = false;
     std::string workspace;
     std::string cli;
     bool hasBase() const { return !base.empty(); }
@@ -44,6 +47,11 @@ std::vector<int> configPorts();
 std::string workspacePath(const std::string& setting);
 std::string tokenFromConf(const std::string& workspace);
 std::string cliPath(const std::string& setting);
+
+// May the token that was read from this machine's conf.json be sent to `base`?
+// Only when the address is on this machine (127.0.0.0/8, ::1, localhost): the
+// kernel address the user typed may point at another computer.
+bool tokenAllowedFor(const std::string& base);
 
 // Probe-and-cache: ports, token and paths rarely change between keystrokes.
 Conn connection(const winshun::Json& settings, bool refresh = false);

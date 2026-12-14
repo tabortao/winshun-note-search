@@ -30,11 +30,12 @@
 #include "obsidian.h"
 #include "settings.h"
 #include "siyuan.h"
+#include "version.h"
 #include "winshun.h"
 
 namespace {
 
-const char* VERSION = "0.1.0";
+const char* VERSION = NS_VERSION;
 const char* ICON = "ph:books";
 const char* WARN = "ph:warning";
 const char* GEAR = "ph:gear";

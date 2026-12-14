@@ -669,6 +669,41 @@ bool tcpAccept(const std::string& host, int port, int timeoutMs)
     return open;
 }
 
+bool isLoopbackHost(const std::string& host)
+{
+    std::string name = host;
+    if (name.size() >= 2 && name.front() == '[' && name.back() == ']')
+        name = name.substr(1, name.size() - 2); // [::1]
+    for (char& ch : name)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (name.empty())
+        return false;
+    if (name == "localhost")
+        return true;
+    // Only a literal address counts: "127.evil.example" is a host name.
+    in_addr v4{};
+    if (::InetPtonA(AF_INET, name.c_str(), &v4) == 1) {
+        const unsigned char* octets = reinterpret_cast<const unsigned char*>(&v4);
+        return octets[0] == 127;
+    }
+    in6_addr v6{};
+    if (::InetPtonA(AF_INET6, name.c_str(), &v6) == 1) {
+        static const unsigned char loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+        static const unsigned char mapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1};
+        const unsigned char* bytes = reinterpret_cast<const unsigned char*>(&v6);
+        return std::equal(bytes, bytes + 16, loopback) || std::equal(bytes, bytes + 16, mapped);
+    }
+    return false;
+}
+
+bool onFixedDrive(const std::wstring& path)
+{
+    if (path.size() < 3 || path[1] != L':')
+        return false; // UNC, device paths: not a local fixed disk
+    const std::wstring root = path.substr(0, 2);
+    return ::GetDriveTypeW(root.c_str()) == DRIVE_FIXED;
+}
+
 bool httpPost(const std::string& url, const std::string& payload, const std::string& token, int timeoutMs,
               HttpResponse& out, std::string& why)
 {
