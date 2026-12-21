@@ -14,7 +14,7 @@ bjss 项目管理
 
 - `Enter` 在对应软件里打开（文件内容直接打开本地文件）；`Ctrl+Enter` 复制正文；`Shift+Enter` 复制引用链接（思源块引用 / `[[文件名]]` / `dinoxapp://` / ArcMD 双链 / 文件路径 / Memos 链接）；`Alt+P` 在 Win顺 预览窗里看选中的结果，关键词高亮。
 - 某个来源连不上时其余照常显示，列表末尾写明哪一处没搜成、下一步怎么做；也可以单独关掉它。
-- 六个来源各用独立线程、独立超时（默认 2500 ms），总耗时约等于最慢的那一处。
+- 六个来源各用独立线程、独立超时（默认 2500 ms），总耗时约等于最慢的那一处；列表边搜边出，快来源先显示。
 
 ## 触发词
 
@@ -61,7 +61,7 @@ winshun-note-search/
 │  ├─ sources/arcmd.{h,cpp}           arcmd 命令行：列空间、逐空间搜索、解析 passage 输出、open
 │  ├─ sources/content.{h,cpp}         Win顺 内容搜索：ws.exe status/grep，复用 搜索范围 › 文件内容
 │  ├─ sources/memos.{h,cpp}           Memos REST API（Bearer 令牌 + CEL filter）
-│  └─ version.rc                      exe 版本信息（0.4.0）
+│  └─ version.rc                      exe 版本信息（0.5.0）
 ├─ third_party/winshun.h              官方单头 SDK，原样
 ├─ tools/protocol-test.cpp            按宿主管道驱动的自测（--offline 可离线）
 ├─ tools/stub-cli.cpp                 假 siyuan.exe / Obsidian.com / dino，仅供自测
@@ -83,7 +83,7 @@ build\bin\protocol-test.exe tabortao.note-search --offline  :: 不需要笔记�
 
 ## 安装
 
-Win顺 设置 › 插件 › 从压缩包安装，选打好的 `tabortao.note-search-0.4.0.wsplugin`；或者把 `tabortao.note-search/` 整个文件夹复制到 `%LOCALAPPDATA%\WinShun\plugins\tabortao.note-search\`。首次启用要在窗口里确认权限。
+Win顺 设置 › 插件 › 从压缩包安装，选打好的 `tabortao.note-search-0.5.0.wsplugin`；或者把 `tabortao.note-search/` 整个文件夹复制到 `%LOCALAPPDATA%\WinShun\plugins\tabortao.note-search\`。首次启用要在窗口里确认权限。
 
 ## 权限
 

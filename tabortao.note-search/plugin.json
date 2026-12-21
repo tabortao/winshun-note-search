@@ -6,7 +6,7 @@
     "zh": "笔记搜索",
     "en": "Note search"
   },
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": {
     "zh": "输入 bjss / biji / notes + 关键词，同时搜思源笔记、Obsidian、Dinox、ArcMD、Win顺搜索范围里的本地文件内容和 Memos；结果里直接展示文件内容片段与位置，合并成一个列表，Enter 在对应软件里打开",
     "en": "Search SiYuan, Obsidian, Dinox, ArcMD, local file contents from your WinShun search scope and Memos at once with bjss / biji / notes + words; file hits show their content snippet and location in one merged list, Enter opens in its app"

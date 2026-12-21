@@ -22,14 +22,14 @@ Win顺 的一个命令同时搜 **思源笔记 + Obsidian + Dinox + ArcMD + 本�
 - `Shift+Enter` 复制引用链接（思源的块引用、Obsidian 的 `[[文件名]]`、Dinox 的 `dinoxapp://` 链接、ArcMD 的 `[[标题]]` 双链、文件内容的完整路径、Memos 的页面地址）。
 - 选中一行后按 `Alt+P` 打开 Win顺 的结果预览窗看完整正文（关键词高亮；文件内容显示文件正文或命中片段），按 `→` 或打开内容面板看详情；某个来源连不上时，其余结果照常显示，末尾会写明哪一处没搜成、下一步怎么办。
 
-六个来源并行查询，每个最多等「单源超时」（默认 2500 ms），所以总耗时约等于最慢的那一处。任何一处没配好都不会影响另外五处：在设置里可以单独关掉它。
+六个来源并行查询，每个最多等「单源超时」（默认 2500 ms），所以总耗时约等于最慢的那一处；结果是边搜边出的，快来源先显示、慢来源随后补上。任何一处没配好都不会影响另外五处：在设置里可以单独关掉它。
 
 ## 六个来源怎么接
 
 | 来源 | 走什么 | 需要 |
 |---|---|---|
 | 思源笔记 | 主路是内核 HTTP API（`POST /api/search/fullTextSearchBlock`），连不上时用 `siyuan.exe search -w … -f json -s N -- 词` 直接读工作空间 | 思源在运行（API）或装了 siyuan.exe（后备）；token 留空会自动从 `conf/conf.json` 读，且只发给本机地址 |
-| Obsidian | 官方命令行 `obsidian search:context query="…" format=json`（Obsidian 1.12.7+） | Obsidian 在运行，且 设置 › 常规 里打开了「命令行界面」 |
+| Obsidian | 官方命令行 `obsidian search:context query="…" format=json`（Obsidian 1.12.7+） | Obsidian 正在运行，且 设置 › 常规 里打开了「命令行界面」；没启动时直接提示「Obsidian 没有启动」，不重试 |
 | Dinox | 本机 `dino`（`dino note search --format json --limit N -- 词`），用 node 直接跑 | 装了 `@dinoxx/dinox-cli` 并登录过 |
 | ArcMD | 官方命令行（优先）：`arcmd spaces -json` 后逐空间 `arcmd space="名" search query=词 limit=N -json`；打开用 `arcmd open` | 装了 ArcMD 桌面端（自带 `arcmd` 命令行，自动找 `%LOCALAPPDATA%\Programs\ArcMD\ArcMD.exe` 或 PATH）；可不填空间名搜全部空间 |
 | 文件内容 | Win顺 自带命令行 `bin\ws.exe grep --json -n N -- 词`，搜的就是 Win顺 设置 › 搜索范围 › 文件内容 里的本地内容搜索范围 | 在 Win顺 设置里打开内容索引并添加本地内容搜索范围；`ws.exe` 自动找安装目录或注册表 |

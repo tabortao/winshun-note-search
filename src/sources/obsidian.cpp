@@ -287,6 +287,20 @@ bool noMatches(const std::string& text)
         || lowered.rfind("nothing found", 0) == 0;
 }
 
+// The CLI needs a running Obsidian: with the app closed it answers "The CLI is
+// unable to find Obsidian…" (or a refused connection) instead of searching.
+// Recognising that ends the source right away — no second command, no switching
+// to Obsidian.exe, nothing that would keep the user waiting for nothing.
+bool notRunning(const std::string& text)
+{
+    const std::string lowered = lower(text);
+    return lowered.find("unable to find obsidian") != std::string::npos
+        || lowered.find("make sure obsidian is running") != std::string::npos
+        || lowered.find("obsidian is not running") != std::string::npos
+        || lowered.find("econnrefused") != std::string::npos
+        || lowered.find("connection refused") != std::string::npos;
+}
+
 std::string failureText(const Answer& answer)
 {
     const std::string out = ns::compact(ns::trim(answer.out));
@@ -460,6 +474,16 @@ ns::Outcome search(const Json& settings, const std::string& keyword, int limit, 
     if (!answer.ran) {
         out.ok = false;
         out.fail = {"起不了 Obsidian 命令行", answer.why};
+        out.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - started)
+                     .count();
+        return out;
+    }
+
+    if (notRunning(answer.out + " " + answer.err)) {
+        out.ok = false;
+        out.fail = {"Obsidian 没有启动",
+                    "先打开 Obsidian 再搜：它的命令行只有 Obsidian 正在运行时才能用"};
         out.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                      std::chrono::steady_clock::now() - started)
                      .count();

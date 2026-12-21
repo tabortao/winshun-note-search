@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using winshun::Json;
@@ -23,6 +25,28 @@ struct Cli {
 };
 
 constexpr auto PROBE_TIMEOUT = 8000;
+
+struct Space {
+    std::string name;
+    std::string root;
+};
+
+// `arcmd spaces -json` is another process start for a list that only changes
+// when the user adds a Space, so the answer is kept for two minutes.
+struct SpaceCache {
+    std::mutex mutex;
+    std::string key;
+    std::vector<Space> spaces;
+    std::chrono::steady_clock::time_point at{};
+};
+
+SpaceCache& spaceCache()
+{
+    static SpaceCache value;
+    return value;
+}
+
+constexpr auto SPACES_TTL = std::chrono::seconds(120);
 
 bool endsWith(const std::wstring& text, const wchar_t* tail)
 {
@@ -266,6 +290,88 @@ Test test(const Json& settings)
     return out;
 }
 
+struct SpaceResult {
+    bool ok = true;
+    ns::Failure fail;
+    std::vector<ns::Hit> hits;
+};
+
+// One Space, one `arcmd` process. Spaces run side by side: with three Spaces
+// the wait is one CLI start instead of three.
+void searchSpace(const Cli& cli, const Space& space, const std::string& keyword, int limit, int budget,
+                 int spaceCount, SpaceResult& out)
+{
+    std::vector<std::wstring> args;
+    args.push_back(winshun::wide("space=" + space.name));
+    args.push_back(L"search");
+    args.push_back(winshun::wide("query=" + keyword));
+    args.push_back(winshun::wide("limit=" + std::to_string(std::max(1, limit))));
+    args.push_back(L"-json");
+    std::string raw, err, why;
+    DWORD code = 0;
+    if (!run(cli, args, budget, raw, err, code, why)) {
+        out.ok = false;
+        out.fail = why == "timeout"
+            ? ns::Failure{"ArcMD 没有按时返回",
+                          "arcmd status 看看 ArcMD 是否在正常运行；也可以在插件设置里关掉 ArcMD 单独搜别处"}
+            : ns::Failure{"起不了 ArcMD 命令行", "检查插件设置里的 ArcMD 命令行路径"};
+        return;
+    }
+    const auto parsed = Json::parse(ns::trim(raw));
+    if (!parsed || !parsed->isObject() || !envelopeOk(*parsed)) {
+        std::string detail = parsed ? messageOf(*parsed) : ns::compact(ns::trim(err.empty() ? raw : err));
+        if (detail.empty())
+            detail = "退出码 " + std::to_string(code);
+        out.ok = false;
+        out.fail = {"ArcMD 搜索失败", ns::head(detail, 220)};
+        return;
+    }
+    const std::string output = textOf((*parsed)["result"]["output"]);
+    const std::string spaceLabel = ns::trim(textOf((*parsed)["result"]["space"]));
+    const std::string where = spaceLabel.empty() ? space.name : spaceLabel;
+    std::vector<std::string> seen;
+    for (const Passage& passage : parseOutput(output)) {
+        if (std::find(seen.begin(), seen.end(), passage.path) != seen.end())
+            continue;
+        seen.push_back(passage.path);
+        if (static_cast<int>(out.hits.size()) >= limit * std::max(1, spaceCount))
+            break;
+        ns::Hit hit;
+        hit.source = ns::ARCMD;
+        hit.id = where + "/" + passage.path;
+        std::string title = ns::compact(passage.title);
+        if (title.empty())
+            title = stemOf(passage.path);
+        hit.title = ns::head(title, 140);
+        hit.doc = hit.title;
+        hit.where = where;
+        hit.path = passage.path;
+        const std::wstring file = diskPath(space.root, passage.path);
+        hit.updated = mtimeOf(file);
+        hit.sortKey = hit.updated;
+        std::string content;
+        if (!space.root.empty()) {
+            if (const auto text = ns::readTextFile(file); text)
+                content = ns::trim(*text);
+        }
+        if (content.empty())
+            content = ns::trim(passage.snippet);
+        hit.text = content.empty() ? hit.title : content;
+        hit.detail = ns::head(hit.text, 4000);
+        hit.extra = ns::head(ns::compact(passage.snippet), 300);
+        hit.ref = "[[" + title + "]]";
+        hit.backend = "cli";
+        std::vector<std::string> parts;
+        if (!hit.where.empty())
+            parts.push_back(hit.where);
+        if (!hit.updated.empty())
+            parts.push_back(hit.updated);
+        for (std::size_t i = 0; i < parts.size(); ++i)
+            hit.subtitle += (i ? " · " : "") + parts[i];
+        out.hits.push_back(std::move(hit));
+    }
+}
+
 ns::Outcome search(const Json& settings, const std::string& keyword, int limit, int timeoutMs)
 {
     ns::Outcome out;
@@ -292,38 +398,50 @@ ns::Outcome search(const Json& settings, const std::string& keyword, int limit, 
     }
 
     // Spaces tell us which Space(s) to search and where their files live.
-    struct Space {
-        std::string name;
-        std::string root;
-    };
+    const std::string cacheKey = cli.exe + "|" + winshun::utf8(cli.shim);
     std::vector<Space> spaces;
     {
-        std::string raw, err, why;
-        DWORD code = 0;
-        const int budget = static_cast<int>(std::max<long long>(200, remaining()));
-        const bool finished = run(cli, {L"spaces", L"-json"}, budget, raw, err, code, why);
-        if (!finished) {
-            if (why == "timeout") {
-                out.fail = {"ArcMD 没有在 " + std::to_string(timeoutMs) + " ms 内返回",
-                            "arcmd status 看看 ArcMD 是否在正常运行；也可以在插件设置里关掉 ArcMD 单独搜别处"};
-            } else {
-                out.fail = {"起不了 ArcMD 命令行", "检查插件设置里的 ArcMD 命令行路径"};
+        auto& store = spaceCache();
+        {
+            std::lock_guard<std::mutex> lock(store.mutex);
+            const auto now = std::chrono::steady_clock::now();
+            if (store.key == cacheKey && now - store.at < SPACES_TTL)
+                spaces = store.spaces;
+        }
+        if (spaces.empty()) {
+            std::string raw, err, why;
+            DWORD code = 0;
+            const int budget = static_cast<int>(std::max<long long>(200, remaining()));
+            const bool finished = run(cli, {L"spaces", L"-json"}, budget, raw, err, code, why);
+            if (!finished) {
+                if (why == "timeout") {
+                    out.fail = {"ArcMD 没有在 " + std::to_string(timeoutMs) + " ms 内返回",
+                                "arcmd status 看看 ArcMD 是否在正常运行；也可以在插件设置里关掉 ArcMD 单独搜别处"};
+                } else {
+                    out.fail = {"起不了 ArcMD 命令行", "检查插件设置里的 ArcMD 命令行路径"};
+                }
+                return finish();
             }
-            return finish();
-        }
-        const auto parsed = Json::parse(ns::trim(raw));
-        if (!parsed || !parsed->isObject() || !envelopeOk(*parsed)) {
-            std::string detail = parsed ? messageOf(*parsed) : ns::compact(ns::trim(err.empty() ? raw : err));
-            if (detail.empty())
-                detail = "退出码 " + std::to_string(code);
-            out.fail = {"ArcMD 空间列表读不出来", ns::head(detail, 220)};
-            return finish();
-        }
-        for (const Json& item : (*parsed)["result"]["spaces"].toArray()) {
-            const std::string name = ns::trim(textOf(item["name"]));
-            if (name.empty())
-                continue;
-            spaces.push_back({name, ns::trim(textOf(item["root"]))});
+            const auto parsed = Json::parse(ns::trim(raw));
+            if (!parsed || !parsed->isObject() || !envelopeOk(*parsed)) {
+                std::string detail = parsed ? messageOf(*parsed) : ns::compact(ns::trim(err.empty() ? raw : err));
+                if (detail.empty())
+                    detail = "退出码 " + std::to_string(code);
+                out.fail = {"ArcMD 空间列表读不出来", ns::head(detail, 220)};
+                return finish();
+            }
+            for (const Json& item : (*parsed)["result"]["spaces"].toArray()) {
+                const std::string name = ns::trim(textOf(item["name"]));
+                if (name.empty())
+                    continue;
+                spaces.push_back({name, ns::trim(textOf(item["root"]))});
+            }
+            if (!spaces.empty()) {
+                std::lock_guard<std::mutex> lock(store.mutex);
+                store.key = cacheKey;
+                store.spaces = spaces;
+                store.at = std::chrono::steady_clock::now();
+            }
         }
     }
 
@@ -344,87 +462,34 @@ ns::Outcome search(const Json& settings, const std::string& keyword, int limit, 
 
     out.ok = true;
     out.backend = "cli";
-    for (const Space& space : spaces) {
-        const long long left = remaining();
-        if (left <= 0) {
-            out.ok = false;
-            out.hits.clear();
-            out.fail = {"ArcMD 没有在 " + std::to_string(timeoutMs) + " ms 内返回",
-                        "arcmd status 看看 ArcMD 是否在正常运行；也可以在插件设置里关掉 ArcMD 单独搜别处"};
-            return finish();
-        }
-        std::vector<std::wstring> args;
-        args.push_back(winshun::wide("space=" + space.name));
-        args.push_back(L"search");
-        args.push_back(winshun::wide("query=" + keyword));
-        args.push_back(winshun::wide("limit=" + std::to_string(std::max(1, limit))));
-        args.push_back(L"-json");
-        std::string raw, err, why;
-        DWORD code = 0;
-        const bool finished = run(cli, args, static_cast<int>(std::max<long long>(200, left)), raw, err, code, why);
-        if (!finished) {
-            out.ok = false;
-            out.hits.clear();
-            out.fail = why == "timeout"
-                ? ns::Failure{"ArcMD 没有在 " + std::to_string(timeoutMs) + " ms 内返回",
-                              "arcmd status 看看 ArcMD 是否在正常运行；也可以在插件设置里关掉 ArcMD 单独搜别处"}
-                : ns::Failure{"起不了 ArcMD 命令行", "检查插件设置里的 ArcMD 命令行路径"};
-            return finish();
-        }
-        const auto parsed = Json::parse(ns::trim(raw));
-        if (!parsed || !parsed->isObject() || !envelopeOk(*parsed)) {
-            std::string detail = parsed ? messageOf(*parsed) : ns::compact(ns::trim(err.empty() ? raw : err));
-            if (detail.empty())
-                detail = "退出码 " + std::to_string(code);
-            out.ok = false;
-            out.hits.clear();
-            out.fail = {"ArcMD 搜索失败", ns::head(detail, 220)};
-            return finish();
-        }
-        const std::string output = textOf((*parsed)["result"]["output"]);
-        const std::string spaceLabel = ns::trim(textOf((*parsed)["result"]["space"]));
-        const std::string where = spaceLabel.empty() ? space.name : spaceLabel;
-        std::vector<std::string> seen;
-        for (const Passage& passage : parseOutput(output)) {
-            if (std::find(seen.begin(), seen.end(), passage.path) != seen.end())
-                continue;
-            seen.push_back(passage.path);
-            if (static_cast<int>(out.hits.size()) >= limit * std::max<int>(1, static_cast<int>(spaces.size())))
-                break;
-            ns::Hit hit;
-            hit.source = ns::ARCMD;
-            hit.id = where + "/" + passage.path;
-            std::string title = ns::compact(passage.title);
-            if (title.empty())
-                title = stemOf(passage.path);
-            hit.title = ns::head(title, 140);
-            hit.doc = hit.title;
-            hit.where = where;
-            hit.path = passage.path;
-            const std::wstring file = diskPath(space.root, passage.path);
-            hit.updated = mtimeOf(file);
-            hit.sortKey = hit.updated;
-            std::string content;
-            if (!space.root.empty()) {
-                if (const auto text = ns::readTextFile(file); text)
-                    content = ns::trim(*text);
-            }
-            if (content.empty())
-                content = ns::trim(passage.snippet);
-            hit.text = content.empty() ? hit.title : content;
-            hit.detail = ns::head(hit.text, 4000);
-            hit.extra = ns::head(ns::compact(passage.snippet), 300);
-            hit.ref = "[[" + title + "]]";
-            hit.backend = "cli";
-            std::vector<std::string> parts;
-            if (!hit.where.empty())
-                parts.push_back(hit.where);
-            if (!hit.updated.empty())
-                parts.push_back(hit.updated);
-            for (std::size_t i = 0; i < parts.size(); ++i)
-                hit.subtitle += (i ? " · " : "") + parts[i];
+    if (spaces.empty())
+        return finish();
+
+    const int budget = static_cast<int>(std::max<long long>(200, remaining()));
+    const int spaceCount = static_cast<int>(spaces.size());
+    std::vector<SpaceResult> results(spaces.size());
+    std::vector<std::thread> workers;
+    for (std::size_t i = 0; i < spaces.size(); ++i)
+        workers.emplace_back([&cli, &spaces, &keyword, limit, budget, spaceCount, &results, i] {
+            searchSpace(cli, spaces[i], keyword, limit, budget, spaceCount, results[i]);
+        });
+    for (std::thread& worker : workers) {
+        if (worker.joinable())
+            worker.join();
+    }
+    for (const SpaceResult& result : results) {
+        if (result.ok)
+            continue;
+        out.ok = false;
+        out.hits.clear();
+        out.fail = result.fail;
+        if (out.fail.title.find("没有按时返回") != std::string::npos)
+            out.fail.title = "ArcMD 没有在 " + std::to_string(timeoutMs) + " ms 内返回";
+        return finish();
+    }
+    for (SpaceResult& result : results) {
+        for (ns::Hit& hit : result.hits)
             out.hits.push_back(std::move(hit));
-        }
     }
     return finish();
 }

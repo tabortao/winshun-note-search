@@ -60,6 +60,7 @@ struct Host {
     long long nextId = 1;
     Json::Array tools;
     Json::Array notifications;
+    Json::Array partialRows; // items of every query/partial, oldest first
 
     ~Host() { kill(); }
 
@@ -213,6 +214,8 @@ struct Host {
             return;
         }
         notifications.push_back(Json(Json::Object {{"method", method}, {"params", params}}));
+        if (method == "query/partial")
+            partialRows.push_back(params["items"]);
     }
 
     bool waitTool(const std::string& name, Json& arguments, int timeoutMs, std::size_t from = 0)
@@ -1196,6 +1199,56 @@ static void scenarioContent(const std::wstring& exe)
     bad.close();
 }
 
+// 渐进式：思源答得快、Dinox 故意慢。慢源还没回来时先推的行里就该有思源，
+// 用户不必等最慢的那一处才看到东西。
+static void scenarioProgressive(const std::wstring& exe)
+{
+    const Json value = settings({{"sourceTimeoutMs", Json(700)}, {"siyuanOn", Json(true)},
+                                 {"obsidianOn", Json(false)}, {"dinoxOn", Json(true)},
+                                 {"memosOn", Json(false)}});
+    stubModes("ok", "ok", "slow");
+    Run run;
+    if (!run.up(exe, value))
+        return;
+    if (run.query("项目管理")) {
+        check(!run.host.partialRows.empty(), "没有 query/partial：慢源把快源一起拖住了");
+        int withSiyuan = 0;
+        for (const Json& rows : run.host.partialRows) {
+            for (const Json& item : rows.toArray()) {
+                if (itemText(item, "title").rfind("[思源] ", 0) == 0)
+                    ++withSiyuan;
+            }
+        }
+        check(withSiyuan > 0, "先推出来的行里没有思源的结果");
+        const Json::Array& items = run.items();
+        check(sourceRows(items) == 2, "最终结果不是思源的 2 条");
+        check(anyTitle(items, "Dinox 这次没搜成"), "慢源超时后没有失败提示");
+    }
+    run.close();
+}
+
+// Obsidian 没启动：命令行回「unable to find Obsidian」，这一源到此为止——
+// 不换命令、不换 Obsidian.exe、不再重试。
+static void scenarioObsidianClosed(const std::wstring& exe)
+{
+    const Json value = settings({{"siyuanOn", Json(false)}, {"dinoxOn", Json(false)},
+                                 {"memosOn", Json(false)}, {"obsidianOn", Json(true)}});
+    stubModes("ok", "closed", "ok");
+    Run run;
+    if (!run.up(exe, value))
+        return;
+    if (run.query("项目管理")) {
+        check(anyTitle(run.items(), "Obsidian 这次没搜成：Obsidian 没有启动"),
+              "没有「Obsidian 没有启动」的失败行");
+        const std::string args = stubArgs();
+        int calls = 0;
+        for (std::size_t at = args.find("obsidian: "); at != std::string::npos; at = args.find("obsidian: ", at + 1))
+            ++calls;
+        check(calls == 1, "Obsidian 没启动时还在重试命令行（调用了 " + std::to_string(calls) + " 次）");
+    }
+    run.close();
+}
+
 // ArcMD：走 arcmd 命令行（stub-cli 假 CLI），覆盖全空间、指定空间、打开/复制与失败。
 static void scenarioArcmd(const std::wstring& exe)
 {
@@ -1251,6 +1304,16 @@ static void scenarioArcmd(const std::wstring& exe)
             check(hid, "ArcMD 的 Enter 没有走 arcmd open");
             check(stubArgs().find("arcmd: space=Personal open file=笔记/计划.md") != std::string::npos,
                   "ArcMD 的 open 参数不对");
+        }
+
+        // 同一进程里再搜一次：空间列表该来自两分钟的缓存，不再起一次 arcmd。
+        if (run.query("项目管理")) {
+            const std::string secondArgs = stubArgs();
+            int spacesCalls = 0;
+            for (std::size_t at = secondArgs.find("arcmd: spaces"); at != std::string::npos;
+                 at = secondArgs.find("arcmd: spaces", at + 1))
+                ++spacesCalls;
+            check(spacesCalls == 1, "第二次搜索又读了 ArcMD 空间列表（" + std::to_string(spacesCalls) + " 次）");
         }
     }
     run.close();
@@ -2218,6 +2281,8 @@ int main(int argc, char** argv)
     run("cache-threads", scenarioCacheThreads, exe);
     run("arcmd", scenarioArcmd, exe);
     run("content", scenarioContent, exe);
+    run("progressive", scenarioProgressive, exe);
+    run("obsidian-closed", scenarioObsidianClosed, exe);
     run("memos", scenarioMemos, exe);
     run("kernel", scenarioKernel, exe);
     run("kernel-zero", scenarioKernelZero, exe);

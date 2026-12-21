@@ -5,7 +5,8 @@
 // environment variable NOTESEARCH_TEST_STUB:
 //
 //     {"siyuan":"ok|empty|junk|fail|slow", "obsidian":"ok|empty|junk|fail|slow|nomatch",
-//      "dinox":…, "arcmd":"ok|empty|junk|fail|slow|nomatch", "content":"ok|empty|junk|fail|slow|nomatch"}
+//      "dinox":…, "arcmd":"ok|empty|junk|fail|slow|nomatch", "content":"ok|empty|junk|fail|slow|nomatch",
+//      "obsidian":"ok|empty|junk|fail|slow|nomatch|closed"}
 //
 // All three sources find their "CLI" through their own setting (siyuanCli /
 // obsidianCli / dinoxCli), so no real note app is needed. Every call is also
@@ -314,6 +315,11 @@ int wmain(int argc, wchar_t** argv)
     if (is(at, "search:context") || is(at, "search")) {
         if (mode == "fail") {
             say("Vault not found.\n");
+            return 0;
+        }
+        // Obsidian closed: the real CLI says this, exit 0, and nothing else works.
+        if (mode == "closed") {
+            say("The CLI is unable to find Obsidian. Please make sure Obsidian is running and try again.\n");
             return 0;
         }
         if (mode == "junk") {

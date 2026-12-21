@@ -20,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -219,7 +220,40 @@ protected:
         const int perSource = perSourceLimit(maxResults);
         const int timeoutMs = timeoutOf(settings);
 
+        const bool details = capabilities()["details"].toBool();
+        auto rowsOf = [&details](const std::vector<ns::Hit>& hits) {
+            winshun::Items rows;
+            for (const ns::Hit& hit : hits) {
+                winshun::Item item(hit.source + ":" + hit.id, sourceTag(hit.source) + hit.title, hit.subtitle);
+                item.withIcon(ICON)
+                    .withCopy(hit.text.empty() ? hit.title : hit.text)
+                    .withPreview(previewOf(hit))
+                    .withData(winshun::Json(winshun::Json::Object {
+                        {"source", hit.source},
+                        {"id", hit.id},
+                        {"title", hit.title},
+                        {"text", hit.text},
+                        {"ref", hit.ref},
+                        {"doc", hit.doc},
+                        {"where", hit.where},
+                        {"path", hit.path},
+                        {"updated", hit.updated},
+                        {"backend", hit.backend},
+                        {"detail", hit.detail},
+                    }))
+                    .withActions(actions());
+                if (details)
+                    item.withDetails();
+                rows.push_back(std::move(item));
+            }
+            return rows;
+        };
+
         std::array<ns::Outcome, 6> outcomes;
+        std::array<bool, 6> finished{};
+        std::mutex finishedMutex;
+        int finishedCount = 0;
+        int started = 0;
         std::vector<std::thread> workers;
         for (std::size_t i = 0; i < std::size(kSources); ++i) {
             ns::Outcome& outcome = outcomes[i];
@@ -228,9 +262,10 @@ protected:
             outcome.enabled = ns::settingBool(settings, def.onKey, true);
             if (!outcome.enabled)
                 continue;
+            ++started;
             // One thread per source: the total time is the slowest source, not
             // the sum of the six.
-            workers.emplace_back([&outcome, &settings, &keyword, perSource, timeoutMs, def] {
+            workers.emplace_back([&, i, def] {
                 switch (def.key[0]) {
                 case 's': outcome = sy::search(settings, keyword, perSource, timeoutMs); break;
                 case 'o': outcome = ob::search(settings, keyword, perSource, timeoutMs); break;
@@ -240,7 +275,48 @@ protected:
                 default: outcome = mm::search(settings, keyword, perSource, timeoutMs); break;
                 }
                 outcome.enabled = true;
+                std::lock_guard<std::mutex> lock(finishedMutex);
+                finished[i] = true;
+                ++finishedCount;
             });
+        }
+
+        // Rows for the sources that answered so far: the fast ones (kernel API,
+        // local index) show up in well under a second instead of waiting for the
+        // slowest CLI. replace=true keeps the list from growing duplicates.
+        auto pushPartial = [&] {
+            std::vector<ns::Outcome> ready;
+            {
+                std::lock_guard<std::mutex> lock(finishedMutex);
+                for (std::size_t i = 0; i < std::size(outcomes); ++i) {
+                    if (finished[i])
+                        ready.push_back(outcomes[i]);
+                }
+            }
+            if (ready.empty())
+                return;
+            const std::vector<ns::Hit> hits = ns::merge(ready, maxResults);
+            if (hits.empty())
+                return;
+            winshun::Items rows = rowsOf(hits);
+            rows.push_back(settingsRow(""));
+            partial(m_lastQuery, rows, true);
+        };
+
+        int seen = 0;
+        for (;;) {
+            int now = 0;
+            {
+                std::lock_guard<std::mutex> lock(finishedMutex);
+                now = finishedCount;
+            }
+            if (now != seen) {
+                seen = now;
+                pushPartial();
+            }
+            if (now >= started)
+                break;
+            ::Sleep(8);
         }
         for (std::thread& worker : workers) {
             if (worker.joinable())
@@ -261,31 +337,7 @@ protected:
         std::vector<ns::Outcome> list(outcomes.begin(), outcomes.end());
         const std::vector<ns::Hit> hits = ns::merge(list, maxResults);
 
-        const bool details = capabilities()["details"].toBool();
-        winshun::Items items;
-        for (const ns::Hit& hit : hits) {
-            winshun::Item item(hit.source + ":" + hit.id, sourceTag(hit.source) + hit.title, hit.subtitle);
-            item.withIcon(ICON)
-                .withCopy(hit.text.empty() ? hit.title : hit.text)
-                .withPreview(previewOf(hit))
-                .withData(winshun::Json(winshun::Json::Object {
-                    {"source", hit.source},
-                    {"id", hit.id},
-                    {"title", hit.title},
-                    {"text", hit.text},
-                    {"ref", hit.ref},
-                    {"doc", hit.doc},
-                    {"where", hit.where},
-                    {"path", hit.path},
-                    {"updated", hit.updated},
-                    {"backend", hit.backend},
-                    {"detail", hit.detail},
-                }))
-                .withActions(actions());
-            if (details)
-                item.withDetails();
-            items.push_back(std::move(item));
-        }
+        winshun::Items items = rowsOf(hits);
 
         // The list ends with what is missing, never with invented rows.
         bool anyFailed = false;
