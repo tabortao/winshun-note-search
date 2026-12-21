@@ -22,16 +22,17 @@
 
 namespace ns {
 
-// The four sources, in the order the merged list shows them.
+// The five sources, in the order the merged list shows them.
 constexpr const char* SIYUAN = "siyuan";
 constexpr const char* OBSIDIAN = "obsidian";
 constexpr const char* DINOX = "dinox";
+constexpr const char* ARCMD = "arcmd";
 constexpr const char* MEMOS = "memos";
 
 // What Enter / Ctrl+Enter / Shift+Enter do depends on the source, so a row
 // carries the little it needs instead of a pointer to the source's internals.
 struct Hit {
-    std::string source;  // ns::SIYUAN / ns::OBSIDIAN / ns::DINOX / ns::MEMOS
+    std::string source;  // ns::SIYUAN / ns::OBSIDIAN / ns::DINOX / ns::ARCMD / ns::MEMOS
     std::string id;      // block id, vault-relative path, note id
     std::string title;   // the matched text, highlights removed
     std::string subtitle; // 文档/仓库 · 笔记本/文件夹 · 更新时间

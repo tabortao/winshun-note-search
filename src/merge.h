@@ -1,4 +1,4 @@
-// merge.h — the four answers turned into one list.
+// merge.h — the five answers turned into one list.
 #pragma once
 
 #include <vector>
@@ -7,7 +7,7 @@
 
 namespace ns {
 
-// Sources keep the order they are given in (SiYuan → Obsidian → Dinox → Memos), which
+// Sources keep the order they are given in (SiYuan → Obsidian → Dinox → ArcMD → Memos), which
 // is the order the merged list shows: reading three groups beats interleaving
 // them by time. Inside a group the newest hit comes first. A hit that the same
 // note produces in two sources (same title, same path) is kept once, from the

@@ -5,4 +5,4 @@
 // drift (that is how a stale "0.3.0" in the window would have been caught).
 #pragma once
 
-#define NS_VERSION "0.2.0"
+#define NS_VERSION "0.3.0"

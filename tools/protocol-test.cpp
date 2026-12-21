@@ -20,6 +20,7 @@
 // <winsock.h> (which would collide).
 #include "common.h"
 #include "merge.h"
+#include "sources/arcmd.h"
 #include "sources/dinox.h"
 #include "sources/memos.h"
 #include "sources/obsidian.h"
@@ -383,10 +384,12 @@ std::wstring stubLog()
     return stubFile() + L".args.txt";
 }
 
-// {"siyuan":"ok","obsidian":"ok","dinox":"ok"}
-void stubModes(const std::string& siyuan, const std::string& obsidian, const std::string& dinox)
+// {"siyuan":"ok","obsidian":"ok","dinox":"ok","arcmd":"ok"}
+void stubModes(const std::string& siyuan, const std::string& obsidian, const std::string& dinox,
+               const std::string& arcmd = "ok")
 {
-    const Json modes(Json::Object {{"siyuan", Json(siyuan)}, {"obsidian", Json(obsidian)}, {"dinox", Json(dinox)}});
+    const Json modes(Json::Object {{"siyuan", Json(siyuan)}, {"obsidian", Json(obsidian)}, {"dinox", Json(dinox)},
+                                   {"arcmd", Json(arcmd)}});
     writeFile(stubFile(), modes.dump());
     ::DeleteFileW(stubLog().c_str());
 }
@@ -649,6 +652,9 @@ Json settings(std::initializer_list<std::pair<std::string, Json>> overrides = {}
         {"dinoxApp", Json("")},
         {"dinoxCli", Json(stub)},
         {"dinoxNode", Json("")},
+        {"arcmdOn", Json(false)},
+        {"arcmdCli", Json("")},
+        {"arcmdSpace", Json("")},
         {"memosOn", Json(false)},
         {"memosUrl", Json("")},
         {"memosToken", Json("")},
@@ -846,10 +852,11 @@ static void scenarioManifest(const std::wstring& exe)
     check(hasFileReads(manifest), "权限里没有 files:read");
 
     const Json::Array declared = manifest["settings"].toArray();
-    check(declared.size() == 18, "设置项不是 18 个");
+    check(declared.size() == 21, "设置项不是 21 个");
     const char* wantedKeys[] = {"siyuanOn", "siyuanUrl", "siyuanToken", "siyuanWorkspace", "siyuanCli",
                                 "obsidianOn", "obsidianVault", "obsidianCli", "obsidianOutput",
                                 "dinoxOn", "dinoxApp", "dinoxCli", "dinoxNode",
+                                "arcmdOn", "arcmdCli", "arcmdSpace",
                                 "memosOn", "memosUrl", "memosToken", "maxResults",
                                 "sourceTimeoutMs"};
     for (const char* key : wantedKeys) {
@@ -861,7 +868,7 @@ static void scenarioManifest(const std::wstring& exe)
     }
     check(settingValue(manifest, "maxResults")["default"].toInt(0) == 20, "maxResults 默认不是 20");
     check(settingValue(manifest, "sourceTimeoutMs")["default"].toInt(0) == 2500, "单源超时默认不是 2500");
-    for (const char* key : {"siyuanOn", "obsidianOn", "dinoxOn", "memosOn"})
+    for (const char* key : {"siyuanOn", "obsidianOn", "dinoxOn", "arcmdOn", "memosOn"})
         check(settingValue(manifest, key)["default"].toBool(false), std::string(key) + " 默认不是开");
 
     const Json::Array commands = manifest["commands"].toArray();
@@ -1079,14 +1086,14 @@ static void scenarioSources(const std::wstring& exe)
     for (const Json& item : items)
         std::printf("      %s | %s\n", itemText(item, "title").c_str(), itemText(item, "subtitle").c_str());
     check(sourceRows(items) == 6, "结果不是 6 条（每源 2 条）");
-    check(items.size() == 8, "末尾没有设置行");
-    if (items.size() >= 8) {
+    check(items.size() == 9, "末尾没有设置行");
+    if (items.size() >= 9) {
         check(itemText(items.front(), "title").rfind("[思源] ", 0) == 0, "第一条不是 [思源]");
         check(itemText(items[2], "title").rfind("[Obsidian] ", 0) == 0, "第三条不是 [Obsidian]");
         check(itemText(items[4], "title").rfind("[Dinox] ", 0) == 0, "第五条不是 [Dinox]");
         check(itemText(items[1], "title").rfind("[思源] ", 0) == 0, "思源没有占前两条");
         check(itemText(items[5], "title").rfind("[Dinox] ", 0) == 0, "Dinox 没有占后两条");
-        check(itemText(items[7], "title").find("设置") != std::string::npos, "最后一行不是设置入口");
+        check(itemText(items[8], "title").find("设置") != std::string::npos, "最后一行不是设置入口");
     }
     // 思源：<mark> 去掉；组内按时间倒序（2026-12-10 在 2025-01-01 之前）
     check(anyTitle(items, "[思源] 项目管理 的第一步"), "思源的命中文本里还留着 <mark>");
@@ -1123,6 +1130,92 @@ static void scenarioSources(const std::wstring& exe)
     run.close();
 }
 
+// ArcMD：走 arcmd 命令行（stub-cli 假 CLI），覆盖全空间、指定空间、打开/复制与失败。
+static void scenarioArcmd(const std::wstring& exe)
+{
+    const Json value = settings({{"arcmdOn", Json(true)}, {"arcmdCli", Json(winshun::utf8(stubExe()))},
+                                 {"arcmdSpace", Json("")}, {"siyuanOn", Json(false)},
+                                 {"obsidianOn", Json(false)}, {"dinoxOn", Json(false)}, {"memosOn", Json(false)}});
+
+    const ac::Test probe = ac::test(value);
+    check(probe.api.ok, "ArcMD 测试连接失败：" + probe.api.error);
+    check(probe.api.detail.find("0.9.5") != std::string::npos, "ArcMD 测试连接没读到版本");
+    check(probe.api.detail.find("2 个空间") != std::string::npos, "ArcMD 测试连接没读到空间数");
+
+    stubModes("ok", "ok", "ok", "ok");
+    Run run;
+    if (!run.up(exe, value))
+        return;
+    if (run.query("项目管理")) {
+        const Json::Array& items = run.items();
+        check(sourceRows(items) == 4, "ArcMD 结果不是 4 条（两个空间各 2 篇）");
+        check(anyTitle(items, "[ArcMD] 项目计划"), "ArcMD 的标题没有取到括号里的标题");
+        check(anyTitle(items, "[ArcMD] 旧项目"), "ArcMD 第二篇的标题不对");
+        check(anySubtitle(items, "Personal"), "ArcMD 的副标题里没有 Personal 空间");
+        check(anySubtitle(items, "外部空间"), "ArcMD 的副标题里没有外部空间");
+        const std::string args = stubArgs();
+        std::printf("      stub 收到的参数：\n%s", args.c_str());
+        check(args.find("arcmd: space=Personal search query=项目管理 limit=4 -json") != std::string::npos,
+              "ArcMD 在 Personal 空间的参数不对（或每源上限不是 4）");
+        check(args.find("arcmd: space=外部空间 search query=项目管理 limit=4 -json") != std::string::npos,
+              "ArcMD 没有搜外部空间");
+
+        const Json* plan = nullptr;
+        for (const Json& item : items) {
+            if (itemText(item, "title") == "[ArcMD] 项目计划"
+                && itemText(item, "subtitle").find("Personal") != std::string::npos)
+                plan = &item;
+        }
+        check(plan != nullptr, "找不到 Personal 空间的 ArcMD 结果");
+        if (plan) {
+            Json effects = run.action(*plan, "copy");
+            const std::string copied = effects["effects"].toArray().empty()
+                ? std::string()
+                : effects["effects"].toArray().front()["text"].toString();
+            check(copied.find("项目管理的第一步") != std::string::npos, "Ctrl+Enter 没有复制 ArcMD 命中的正文");
+            effects = run.action(*plan, "copyref");
+            const std::string reference = effects["effects"].toArray().empty()
+                ? std::string()
+                : effects["effects"].toArray().front()["text"].toString();
+            check(reference == "[[项目计划]]", "Shift+Enter 没有复制 ArcMD 的双链引用");
+            effects = run.action(*plan, "open");
+            bool hid = false;
+            for (const Json& effect : effects["effects"].toArray())
+                hid = hid || effect["type"].toString() == "hide";
+            check(hid, "ArcMD 的 Enter 没有走 arcmd open");
+            check(stubArgs().find("arcmd: space=Personal open file=笔记/计划.md") != std::string::npos,
+                  "ArcMD 的 open 参数不对");
+        }
+    }
+    run.close();
+
+    const Json oneValue = settings({{"arcmdOn", Json(true)}, {"arcmdCli", Json(winshun::utf8(stubExe()))},
+                                     {"arcmdSpace", Json("外部空间")}, {"siyuanOn", Json(false)},
+                                     {"obsidianOn", Json(false)}, {"dinoxOn", Json(false)},
+                                     {"memosOn", Json(false)}});
+    stubModes("ok", "ok", "ok", "ok");
+    Run one;
+    if (one.up(exe, oneValue) && one.query("项目管理")) {
+        const Json::Array& items = one.items();
+        check(sourceRows(items) == 2, "指定 ArcMD 空间后结果不是 2 条");
+        check(anySubtitle(items, "外部空间"), "指定空间的结果里没有外部空间");
+        check(!anySubtitle(items, "Personal"), "指定空间后还搜了 Personal");
+        if (anySubtitle(items, "外部空间"))
+            check(anySubtitle(items, "外部空间") && stubArgs().find("space=Personal search") == std::string::npos,
+                  "指定空间后仍调用了 Personal 的搜索");
+    }
+    one.close();
+
+    stubModes("ok", "ok", "ok", "fail");
+    Run bad;
+    if (bad.up(exe, value) && bad.query("项目管理")) {
+        const Json::Array& items = bad.items();
+        check(sourceRows(items) == 0, "ArcMD 失败时还有结果行");
+        check(anyTitle(items, "ArcMD 这次没搜成"), "ArcMD 失败时没有失败提示");
+    }
+    bad.close();
+}
+
 // Memos：REST API（Bearer 令牌 + CEL filter），假的 Memos 在 127.0.0.1 上。
 static void scenarioMemos(const std::wstring& exe)
 {
@@ -1154,8 +1247,8 @@ static void scenarioMemos(const std::wstring& exe)
         const std::string req = memos.lastRequest;
         check(req.find("Authorization: Bearer memos_pat_test") != std::string::npos,
               "Memos 请求没有带 Bearer 令牌");
-        check(req.find("GET /api/v1/memos?pageSize=5&filter=") != std::string::npos,
-              "Memos 的请求路径或 pageSize 不对（每源上限应为 5）");
+        check(req.find("GET /api/v1/memos?pageSize=4&filter=") != std::string::npos,
+              "Memos 的请求路径或 pageSize 不对（每源上限应为 4）");
         check(req.find("content.contains") != std::string::npos, "Memos 的 filter 里没有 content.contains");
         check(req.find("%E9%A1%B9%E7%9B%AE%E7%AE%A1%E7%90%86") != std::string::npos,
               "Memos 的 filter 里没有 URL 编码后的关键词");
@@ -1268,7 +1361,7 @@ static void scenarioDashKeyword(const std::wstring& exe)
     check(args.find("siyuan: search -w ") != std::string::npos && args.find("-- -卡片") != std::string::npos,
           "思源的搜索词没有放在 -- 之后");
     check(args.find("dinox: note search --format json --limit ") != std::string::npos
-              && args.find("--limit 5 -- -卡片") != std::string::npos,
+              && args.find("--limit 4 -- -卡片") != std::string::npos,
           "dino 的搜索词没有放在 -- 之后");
     check(args.find("query=-卡片") != std::string::npos,
           "Obsidian 的搜索词不是 query=… 形式（那边用 kv，本来就不会被当成选项）");
@@ -1444,7 +1537,7 @@ static void scenarioEmpty(const std::wstring& exe)
     }
     const Json::Array& items = run.items();
     check(sourceRows(items) == 0, "全都空的时候还有结果行");
-    check(anyTitle(items, "四处都没有找到"), "没有「四处都没有找到」的提示");
+    check(anyTitle(items, "五处都没有找到"), "没有「五处都没有找到」的提示");
     run.close();
 }
 
@@ -1632,7 +1725,8 @@ static void scenarioSettingsWindow(const std::wstring& exe)
 
     const std::string body = arguments.dump();
     for (const char* id : {"siyuanOn", "siyuanUrl", "siyuanToken", "obsidianVault", "obsidianCli",
-                           "dinoxApp", "dinoxCli", "memosOn", "memosUrl", "memosToken", "maxResults",
+                           "dinoxApp", "dinoxCli", "arcmdOn", "arcmdCli", "arcmdSpace",
+                           "memosOn", "memosUrl", "memosToken", "maxResults",
                            "sourceTimeoutMs", "testout"})
         check(body.find(std::string("\"") + id + "\"") != std::string::npos,
               std::string("设置窗口里没有 ") + id);
@@ -1643,6 +1737,7 @@ static void scenarioSettingsWindow(const std::wstring& exe)
         {"siyuanWorkspace", Json("")}, {"siyuanCli", Json("")}, {"obsidianOn", Json(true)},
         {"obsidianVault", Json("TestVault")}, {"obsidianCli", Json("")}, {"obsidianOutput", Json("com")},
         {"dinoxOn", Json(true)}, {"dinoxApp", Json("")}, {"dinoxCli", Json("")}, {"dinoxNode", Json("")},
+        {"arcmdOn", Json(true)}, {"arcmdCli", Json("")}, {"arcmdSpace", Json("Personal")},
         {"memosOn", Json(true)}, {"memosUrl", Json("http://127.0.0.1:1")}, {"memosToken", Json("memos_pat_x")},
         {"maxResults", Json(24)}, {"sourceTimeoutMs", Json(3000)},
     });
@@ -1661,7 +1756,7 @@ static void scenarioSettingsWindow(const std::wstring& exe)
             (void)value;
             ++keys;
         }
-        check(keys == 18, "保存送回去的不是 18 个键");
+        check(keys == 21, "保存送回去的不是 21 个键");
         std::printf("      保存送出：%s\n", sent.dump().c_str());
     }
 
@@ -1683,6 +1778,7 @@ static void scenarioSettingsWindow(const std::wstring& exe)
     probeValues.set("siyuanWorkspace", Json(winshun::utf8(tempDir())));
     probeValues.set("obsidianCli", Json(winshun::utf8(stubExe())));
     probeValues.set("dinoxCli", Json(winshun::utf8(stubExe())));
+    probeValues.set("arcmdCli", Json(winshun::utf8(stubExe())));
     const std::size_t before = run.host.tools.size();
     run.host.event("click", "test", probeValues);
     Json patch;
@@ -1717,7 +1813,9 @@ static void scenarioSettingsWindow(const std::wstring& exe)
         check(text.find("思源 · 内核 API") != std::string::npos, "测试里没有思源的 API 一行");
         check(text.find("Obsidian · CLI") != std::string::npos, "测试里没有 Obsidian 的一行");
         check(text.find("Dinox · dino") != std::string::npos, "测试里没有 Dinox 的一行");
+        check(text.find("ArcMD · CLI") != std::string::npos, "测试里没有 ArcMD 的一行");
         check(text.find("Memos · API") != std::string::npos, "测试里没有 Memos 的一行");
+        check(text.find("0.9.5") != std::string::npos, "测试没有读到 stub 的 ArcMD 版本");
         check(text.find("3.5.2") != std::string::npos, "测试没有读到 stub 的 dino 版本");
         check(text.find("1.12.7 (stub)") != std::string::npos, "测试没有读到 stub 的 Obsidian 版本");
         check(text.find("仓库 TestVault") != std::string::npos, "测试没有读到 stub 的仓库名");
@@ -1756,6 +1854,7 @@ static Json realSettings(std::initializer_list<std::pair<std::string, Json>> ove
         {"siyuanWorkspace", Json("")}, {"siyuanCli", Json("")}, {"obsidianOn", Json(true)},
         {"obsidianVault", Json("")}, {"obsidianCli", Json("")}, {"obsidianOutput", Json("auto")},
         {"dinoxOn", Json(true)}, {"dinoxApp", Json("")}, {"dinoxCli", Json("")}, {"dinoxNode", Json("")},
+        {"arcmdOn", Json(false)}, {"arcmdCli", Json("")}, {"arcmdSpace", Json("")},
         {"memosOn", Json(false)}, {"memosUrl", Json("")}, {"memosToken", Json("")},
         {"maxResults", Json(20)}, {"sourceTimeoutMs", Json(2500)},
     });
@@ -1936,6 +2035,36 @@ static void scenarioMemosReal(const std::wstring& exe)
     run.close();
 }
 
+// 真机 ArcMD：用本机装好的 arcmd（自动探测）搜一次，关键词可由
+// NOTESEARCH_ARCMD_KEYWORD 覆盖（默认 ArcMD），--offline 跳过。
+static void scenarioArcmdReal(const std::wstring& exe)
+{
+    std::string keyword = winshun::utf8(ns::envDir(L"NOTESEARCH_ARCMD_KEYWORD"));
+    if (keyword.empty())
+        keyword = "ArcMD";
+    const Json value = settings({{"arcmdOn", Json(true)}, {"arcmdCli", Json("")}, {"arcmdSpace", Json("")},
+                                 {"siyuanOn", Json(false)}, {"obsidianOn", Json(false)},
+                                 {"dinoxOn", Json(false)}, {"memosOn", Json(false)}});
+    const ac::Test probe = ac::test(value);
+    std::printf("      ArcMD 测试连接：%s %s（%lld ms）\n", probe.api.ok ? "✓" : "✗",
+                probe.api.ok ? probe.api.detail.c_str() : probe.api.error.c_str(), probe.api.ms);
+    check(probe.api.ok, "真机 ArcMD 测试连接失败：" + probe.api.error);
+
+    Run run;
+    if (!run.up(exe, value))
+        return;
+    if (run.query(keyword)) {
+        const Json::Array& items = run.items();
+        for (const Json& item : items) {
+            if (itemText(item, "title").rfind("[ArcMD] ", 0) == 0)
+                std::printf("      %s | %s\n", itemText(item, "title").c_str(), itemText(item, "subtitle").c_str());
+        }
+        check(sourceRows(items) > 0, "真机 ArcMD 没有搜到任何结果");
+        check(!anyTitle(items, "ArcMD 这次没搜成"), "真机 ArcMD 报了失败");
+    }
+    run.close();
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
@@ -1985,6 +2114,7 @@ int main(int argc, char** argv)
     run("dash-keyword", scenarioDashKeyword, exe);
     run("local-token", scenarioLocalToken, exe);
     run("cache-threads", scenarioCacheThreads, exe);
+    run("arcmd", scenarioArcmd, exe);
     run("memos", scenarioMemos, exe);
     run("kernel", scenarioKernel, exe);
     run("kernel-zero", scenarioKernelZero, exe);
@@ -2001,6 +2131,7 @@ int main(int argc, char** argv)
         run("real-nomatch", scenarioRealNoMatch, exe);
         run("real-off", scenarioRealOff, exe);
         run("memos-real", scenarioMemosReal, exe);
+        run("arcmd-real", scenarioArcmdReal, exe);
     } else {
         std::printf("  real（本机三源）跳过：--offline\n");
     }

@@ -1,10 +1,11 @@
-// stub-cli.cpp — one stand-in for siyuan.exe, Obsidian.com and dino, for
+// stub-cli.cpp — one stand-in for siyuan.exe, Obsidian.com, dino and arcmd, for
 // tools/protocol-test.cpp. It is a build product, never shipped with the plugin.
 //
 // The test writes which answers to give into one JSON file and names it in the
 // environment variable NOTESEARCH_TEST_STUB:
 //
-//     {"siyuan":"ok|empty|junk|fail|slow", "obsidian":"ok|empty|junk|fail|slow|nomatch", "dinox":…}
+//     {"siyuan":"ok|empty|junk|fail|slow", "obsidian":"ok|empty|junk|fail|slow|nomatch",
+//      "dinox":…, "arcmd":"ok|empty|junk|fail|slow|nomatch"}
 //
 // All three sources find their "CLI" through their own setting (siyuanCli /
 // obsidianCli / dinoxCli), so no real note app is needed. Every call is also
@@ -89,13 +90,19 @@ int wmain(int argc, wchar_t** argv)
         return args.size() > at && args[at] == text;
     };
 
-    // Which of the three is asking: siyuan starts with `search`/`sql`, dino with
-    // `note`/`--version`/`meta`, Obsidian with `vault=…` or a bare command name.
+    // Which source is asking: siyuan starts with `search`/`sql`, dino with
+    // `note`/`--version`/`meta`, ArcMD with `status`/`spaces` or `space=…`
+    // followed by a command, Obsidian with `vault=…` or a bare command name.
     std::string source = "obsidian";
     if (is(0, "search") || is(0, "sql") || is(1, "sql"))
         source = "siyuan";
     else if (is(0, "note") || is(0, "--version") || is(0, "meta"))
         source = "dinox";
+    else if (is(0, "status") || is(0, "spaces")
+             || (args.size() > 1 && args[0].rfind("space=", 0) == 0
+                 && (args[1] == "search" || args[1] == "open" || args[1] == "read" || args[1] == "status"
+                     || args[1] == "spaces")))
+        source = "arcmd";
 
     const std::string stubFile = winshun::utf8(ns::envDir(L"NOTESEARCH_TEST_STUB"));
     const std::string mode = modeOf(source.c_str(), stubFile);
@@ -144,6 +151,86 @@ int wmain(int argc, wchar_t** argv)
         }
         say(kSiyuanBlocks);
         return 0;
+    }
+
+    if (source == "arcmd") {
+        if (mode == "fail") {
+            oops("arcmd: something broke\n");
+            return 1;
+        }
+        const std::size_t at = (!args.empty() && args[0].rfind("space=", 0) == 0) ? 1 : 0;
+        const std::string space = at == 1 ? args[0].substr(6) : std::string("Personal");
+        if (is(at, "status")) {
+            winshun::Json activeObj(winshun::Json::Object {
+                {"name", winshun::Json("Personal")},
+                {"docCount", winshun::Json(3)},
+            });
+            winshun::Json resultObj(winshun::Json::Object {
+                {"version", winshun::Json("0.9.5")},
+                {"spaceCount", winshun::Json(2)},
+                {"activeSpace", std::move(activeObj)},
+            });
+            winshun::Json envelope(winshun::Json::Object {
+                {"ok", winshun::Json(true)},
+                {"result", std::move(resultObj)},
+            });
+            say(envelope.dump());
+            return 0;
+        }
+        if (is(at, "spaces")) {
+            winshun::Json personal(winshun::Json::Object {
+                {"name", winshun::Json("Personal")},
+                {"root", winshun::Json("C:\\Temp\\ArcMD\\Personal")},
+                {"active", winshun::Json(true)},
+                {"docCount", winshun::Json(3)},
+            });
+            winshun::Json external(winshun::Json::Object {
+                {"name", winshun::Json("外部空间")},
+                {"root", winshun::Json("C:\\Temp\\ArcMD\\外部空间")},
+                {"docCount", winshun::Json(2)},
+            });
+            winshun::Json::Array spaceList;
+            spaceList.push_back(std::move(personal));
+            spaceList.push_back(std::move(external));
+            winshun::Json resultObj(winshun::Json::Object {
+                {"spaces", winshun::Json(std::move(spaceList))},
+            });
+            winshun::Json envelope(winshun::Json::Object {
+                {"ok", winshun::Json(true)},
+                {"result", std::move(resultObj)},
+            });
+            say(envelope.dump());
+            return 0;
+        }
+        if (is(at, "open")) {
+            say("Opened\n");
+            return 0;
+        }
+        if (is(at, "search")) {
+            std::string output;
+            if (mode == "empty" || mode == "nomatch") {
+                output = "No relevant passages for \"x\".\n";
+            } else if (mode == "junk") {
+                output = "this is not the passage format\n";
+            } else {
+                output = "2 relevant passages in 2 documents.\n"
+                         "[1] 笔记/计划.md (项目计划, L3)\n"
+                         "     3\xE2\x86\x92- 项目管理的第一步\n"
+                         "[2] 笔记/归档/旧.md (旧项目, L1)\n"
+                         "     1\xE2\x86\x92旧的 项目管理 草稿\n";
+            }
+            winshun::Json resultObj(winshun::Json::Object {
+                {"mode", winshun::Json("search")},
+                {"output", winshun::Json(output)},
+                {"space", winshun::Json(space)},
+            });
+            winshun::Json envelope(winshun::Json::Object {
+                {"ok", winshun::Json(true)},
+                {"result", std::move(resultObj)},
+            });
+            say(envelope.dump());
+            return 0;
+        }
     }
 
     if (source == "dinox") {

@@ -6,10 +6,10 @@
     "zh": "笔记搜索",
     "en": "Note search"
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": {
-    "zh": "输入 bjss / biji / notes + 关键词，同时搜思源笔记、Obsidian、Dinox 和 Memos，结果合并成一个列表，Enter 在对应软件里打开",
-    "en": "Search SiYuan, Obsidian, Dinox and Memos at once with bjss / biji / notes + words; the hits are merged into one list, Enter opens it in its own app"
+    "zh": "输入 bjss / biji / notes + 关键词，同时搜思源笔记、Obsidian、Dinox、ArcMD 和 Memos，结果合并成一个列表，Enter 在对应软件里打开",
+    "en": "Search SiYuan, Obsidian, Dinox, ArcMD and Memos at once with bjss / biji / notes + words; the hits are merged into one list, Enter opens it in its own app"
   },
   "author": "tabortao",
   "homepage": "https://github.com/tabortao/winshun-note-search",
@@ -220,6 +220,41 @@
       }
     },
     {
+      "key": "arcmdOn",
+      "type": "bool",
+      "title": {
+        "zh": "搜 ArcMD",
+        "en": "Search ArcMD"
+      },
+      "default": true
+    },
+    {
+      "key": "arcmdCli",
+      "type": "text",
+      "title": {
+        "zh": "ArcMD 命令行",
+        "en": "ArcMD CLI"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空自动找 %LOCALAPPDATA%\\Programs\\ArcMD\\ArcMD.exe 或 PATH 里的 arcmd",
+        "en": "Empty auto-detects %LOCALAPPDATA%\\Programs\\ArcMD\\ArcMD.exe or arcmd on PATH"
+      }
+    },
+    {
+      "key": "arcmdSpace",
+      "type": "text",
+      "title": {
+        "zh": "ArcMD 空间名",
+        "en": "ArcMD Space"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空搜全部空间；只搜某一个空间就填它的名字（例如 Personal）",
+        "en": "Empty searches every Space; fill a name (e.g. Personal) to search just that one"
+      }
+    },
+    {
       "key": "memosOn",
       "type": "bool",
       "title": {
@@ -300,8 +335,8 @@
         "en": "Note search"
       },
       "description": {
-        "zh": "同时搜思源笔记、Obsidian、Dinox、Memos，结果按来源分组，Enter 在对应软件里打开",
-        "en": "Search SiYuan, Obsidian, Dinox and Memos at once; grouped by source, Enter opens it in its app"
+        "zh": "同时搜思源笔记、Obsidian、Dinox、ArcMD、Memos，结果按来源分组，Enter 在对应软件里打开",
+        "en": "Search SiYuan, Obsidian, Dinox, ArcMD and Memos at once; grouped by source, Enter opens it in its app"
       },
       "icon": "ph:books",
       "hint": {
@@ -362,7 +397,7 @@
         }
       ],
       "ai": {
-        "description": "Search the user's notes in four places at once: SiYuan (思源笔记), Obsidian, Dinox and Memos. Each item is one hit; its title starts with the source tag [思源] / [Obsidian] / [Dinox] / [Memos] and its subtitle says where it is and when it changed. Open it in its own app with the open action."
+        "description": "Search the user's notes in five places at once: SiYuan (思源笔记), Obsidian, Dinox, ArcMD and Memos. Each item is one hit; its title starts with the source tag [思源] / [Obsidian] / [Dinox] / [ArcMD] / [Memos] and its subtitle says where it is and when it changed. Open it in its own app with the open action."
       }
     }
   ],
