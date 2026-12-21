@@ -1823,6 +1823,24 @@ static bool checkUiTree(const Json& spec, std::string& why)
             if (!walk(child, depth + 1))
                 return false;
         }
+        if (type == "tabs") {
+            const Json::Array& tabs = node["tabs"].toArray();
+            if (tabs.empty() || tabs.size() > 12) {
+                why = "tabs 的页签数不在 1–12";
+                return false;
+            }
+            for (const Json& tab : tabs) {
+                if (!tab.isObject() || !tab["id"].isString() || !tab["title"].isString()
+                    || !tab["body"].isArray()) {
+                    why = "页签少了 id / title / body";
+                    return false;
+                }
+                for (const Json& child : tab["body"].toArray()) {
+                    if (!walk(child, depth + 1))
+                        return false;
+                }
+            }
+        }
         return true;
     };
 
@@ -1835,6 +1853,84 @@ static bool checkUiTree(const Json& spec, std::string& why)
             return false;
     }
     return true;
+}
+
+static const Json* findUiNode(const Json& node, const std::string& id)
+{
+    if (node.isArray()) {
+        for (const Json& child : node.toArray()) {
+            if (const Json* found = findUiNode(child, id))
+                return found;
+        }
+        return nullptr;
+    }
+    if (!node.isObject())
+        return nullptr;
+    if (node["id"].toString() == id)
+        return &node;
+    for (const Json& child : node["children"].toArray()) {
+        if (const Json* found = findUiNode(child, id))
+            return found;
+    }
+    for (const Json& child : node["body"].toArray()) {
+        if (const Json* found = findUiNode(child, id))
+            return found;
+    }
+    for (const Json& tab : node["tabs"].toArray()) {
+        for (const Json& child : tab["body"].toArray()) {
+            if (const Json* found = findUiNode(child, id))
+                return found;
+        }
+    }
+    return nullptr;
+}
+
+static bool waitUiPatch(Run& run, std::size_t from, const std::string& key, Json& patch, int timeoutMs = 15000)
+{
+    const auto started = std::chrono::steady_clock::now();
+    for (std::size_t cursor = from;;) {
+        for (; cursor < run.host.tools.size(); ++cursor) {
+            const Json& tool = run.host.tools[cursor];
+            if (tool["name"].toString() == "ui_update" && tool["arguments"]["patch"][key].isObject()) {
+                patch = tool["arguments"]["patch"];
+                return true;
+            }
+        }
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
+                .count()
+            > timeoutMs)
+            return false;
+        const auto line = run.host.readLine(200);
+        if (!line)
+            continue;
+        const auto message = Json::parse(*line);
+        if (message && message->isObject() && message->has("method"))
+            run.host.answerTool(*message);
+    }
+}
+
+static bool waitUiBody(Run& run, std::size_t from, Json& body, int timeoutMs = 15000)
+{
+    const auto started = std::chrono::steady_clock::now();
+    for (std::size_t cursor = from;;) {
+        for (; cursor < run.host.tools.size(); ++cursor) {
+            const Json& tool = run.host.tools[cursor];
+            if (tool["name"].toString() == "ui_update" && tool["arguments"]["body"].isArray()) {
+                body = tool["arguments"]["body"];
+                return true;
+            }
+        }
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
+                .count()
+            > timeoutMs)
+            return false;
+        const auto line = run.host.readLine(200);
+        if (!line)
+            continue;
+        const auto message = Json::parse(*line);
+        if (message && message->isObject() && message->has("method"))
+            run.host.answerTool(*message);
+    }
 }
 
 static void scenarioSettingsWindow(const std::wstring& exe)
@@ -1860,6 +1956,39 @@ static void scenarioSettingsWindow(const std::wstring& exe)
                            "sourceTimeoutMs", "testout"})
         check(body.find(std::string("\"") + id + "\"") != std::string::npos,
               std::string("设置窗口里没有 ") + id);
+
+    // 设置页用页签分段：当前生效默认只给摘要，详细探测结果收在「详情」按钮后面。
+    const Json* tabs = findUiNode(arguments, "mainTabs");
+    check(tabs != nullptr && (*tabs)["type"].toString() == "tabs", "设置窗口里没有 mainTabs 页签");
+    if (tabs) {
+        check((*tabs)["current"].toString() == "overview", "设置窗口默认页签不是「当前生效」");
+        std::string titles;
+        for (const Json& tab : (*tabs)["tabs"].toArray())
+            titles += tab["title"].toString() + "|";
+        for (const char* title : {"当前生效", "思源笔记", "Obsidian", "Dinox", "ArcMD", "文件内容", "Memos", "通用", "测试连接"})
+            check(titles.find(std::string(title) + "|") != std::string::npos,
+                  std::string("页签里少了 ") + title);
+    }
+    const Json* summary = findUiNode(arguments, "effectiveSummary");
+    check(summary != nullptr, "当前生效页没有简单摘要 effectiveSummary");
+    check(findUiNode(arguments, "effective") == nullptr, "详细探测结果一开始就出现在页面里了");
+
+    const std::size_t beforeToggle = run.host.tools.size();
+    run.host.event("click", "toggleEffective", Json::Object {});
+    Json expandedBody;
+    check(waitUiBody(run, beforeToggle, expandedBody), "点「详情」没有用 ui_update 重新渲染页面");
+    const Json* detail = findUiNode(expandedBody, "effective");
+    check(detail != nullptr && !detail->dump().empty(), "点「详情」后没有出现详细探测结果 effective");
+    if (detail)
+        check(detail->dump().find("思源内核") != std::string::npos, "展开后的详情里没有实际探测结果");
+    const Json* collapse = findUiNode(expandedBody, "toggleEffective");
+    check(collapse != nullptr && (*collapse)["text"].toString() == "收起", "展开后按钮文字没有变成「收起」");
+
+    const std::size_t beforeCollapse = run.host.tools.size();
+    run.host.event("click", "toggleEffective", Json::Object {});
+    Json collapsedBody;
+    check(waitUiBody(run, beforeCollapse, collapsedBody), "点「收起」没有用 ui_update 重新渲染页面");
+    check(findUiNode(collapsedBody, "effective") == nullptr, "点「收起」后详细探测结果还在页面里");
 
     // 改一个开关，点保存
     Json values(Json::Object {
@@ -1914,33 +2043,10 @@ static void scenarioSettingsWindow(const std::wstring& exe)
     const std::size_t before = run.host.tools.size();
     run.host.event("click", "test", probeValues);
     Json patch;
-    const auto started = std::chrono::steady_clock::now();
-    bool patched = false;
-    for (std::size_t cursor = before; !patched;) {
-        for (; cursor < run.host.tools.size(); ++cursor) {
-            const Json& tool = run.host.tools[cursor];
-            if (tool["name"].toString() == "ui_update" && tool["arguments"]["patch"]["testout"].isObject()) {
-                patch = tool["arguments"]["patch"]["testout"];
-                patched = true;
-                break;
-            }
-        }
-        if (patched)
-            break;
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
-                .count()
-            > 15000)
-            break;
-        const auto line = run.host.readLine(200);
-        if (!line)
-            continue;
-        const auto message = Json::parse(*line);
-        if (message && message->isObject() && message->has("method"))
-            run.host.answerTool(*message);
-    }
-    check(patched, "测试连接没有用 ui_update 补丁回填");
-    if (patched) {
-        const std::string text = patch["text"].toString();
+    check(waitUiPatch(run, before, "testout", patch), "测试连接没有用 ui_update 补丁回填");
+    check(patch["mainTabs"]["current"].toString() == "test", "测试连接没有切到「测试连接」页签");
+    if (patch["testout"].isObject()) {
+        const std::string text = patch["testout"]["text"].toString();
         std::printf("      测试连接：\n%s\n", text.c_str());
         check(text.find("思源 · 内核 API") != std::string::npos, "测试里没有思源的 API 一行");
         check(text.find("Obsidian · CLI") != std::string::npos, "测试里没有 Obsidian 的一行");

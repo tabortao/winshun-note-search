@@ -61,7 +61,7 @@ winshun-note-search/
 │  ├─ sources/arcmd.{h,cpp}           arcmd 命令行：列空间、逐空间搜索、解析 passage 输出、open
 │  ├─ sources/content.{h,cpp}         Win顺 内容搜索：ws.exe status/grep，复用 搜索范围 › 文件内容
 │  ├─ sources/memos.{h,cpp}           Memos REST API（Bearer 令牌 + CEL filter）
-│  └─ version.rc                      exe 版本信息（0.5.0）
+│  └─ version.rc                      exe 版本信息（0.5.1）
 ├─ third_party/winshun.h              官方单头 SDK，原样
 ├─ tools/protocol-test.cpp            按宿主管道驱动的自测（--offline 可离线）
 ├─ tools/stub-cli.cpp                 假 siyuan.exe / Obsidian.com / dino，仅供自测
@@ -83,7 +83,7 @@ build\bin\protocol-test.exe tabortao.note-search --offline  :: 不需要笔记�
 
 ## 安装
 
-Win顺 设置 › 插件 › 从压缩包安装，选打好的 `tabortao.note-search-0.5.0.wsplugin`；或者把 `tabortao.note-search/` 整个文件夹复制到 `%LOCALAPPDATA%\WinShun\plugins\tabortao.note-search\`。首次启用要在窗口里确认权限。
+Win顺 设置 › 插件 › 从压缩包安装，选打好的 `tabortao.note-search-0.5.1.wsplugin`；或者把 `tabortao.note-search/` 整个文件夹复制到 `%LOCALAPPDATA%\WinShun\plugins\tabortao.note-search\`。首次启用要在窗口里确认权限。
 
 ## 权限
 

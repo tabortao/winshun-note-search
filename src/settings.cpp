@@ -305,6 +305,32 @@ Json kvItems(const Json& settings)
     return Json(std::move(items));
 }
 
+Json effectiveSummaryItems(const Json& settings)
+{
+    struct Entry {
+        const char* label;
+        const char* key;
+    };
+    const Entry entries[] = {
+        {"思源", K_SIYUAN_ON}, {"Obsidian", K_OBSIDIAN_ON}, {"Dinox", K_DINOX_ON},
+        {"ArcMD", K_ARCMD_ON}, {"文件内容", K_CONTENT_ON}, {"Memos", K_MEMOS_ON},
+    };
+    std::string enabled;
+    std::string disabled;
+    for (const Entry& entry : entries) {
+        if (ns::settingBool(settings, entry.key, true))
+            enabled += (enabled.empty() ? "" : "、") + std::string(entry.label);
+        else
+            disabled += (disabled.empty() ? "" : "、") + std::string(entry.label);
+    }
+    Json::Array items;
+    items.push_back(Json(kvAdd("已启用来源", enabled.empty() ? "无" : enabled, enabled.empty() ? "warn" : "ok")));
+    items.push_back(Json(kvAdd("已关闭来源", disabled.empty() ? "无" : disabled,
+                               disabled.empty() ? "muted" : "warn")));
+    items.push_back(Json(kvAdd("搜索方式", "六处并行 · 边搜边出", "muted")));
+    return Json(std::move(items));
+}
+
 } // namespace
 
 Panel::Panel(winshun::Plugin& plugin)
@@ -395,12 +421,25 @@ Json Panel::windowSpec()
          })},
     }));
 
+    Json::Array overview;
+    overview.push_back(node("kv", {{"id", Json("effectiveSummary")}, {"items", effectiveSummaryItems(settings)}}));
+    overview.push_back(node("row", {{"spacing", Json(8)},
+                                    {"children", Json(Json::Array {
+         node("text", {{"variant", Json("caption")},
+                       {"tone", Json("muted")},
+                       {"text", Json("各来源实际用到的地址、命令行和仓库；保存后重新探测")}}),
+         node("button", {{"id", Json("toggleEffective")},
+                         {"text", Json(m_effectiveExpanded ? "收起" : "详情")},
+                         {"icon", Json(m_effectiveExpanded ? "ph:eye-slash" : "ph:info")},
+                         {"variant", Json("subtle")}}),
+     })}}));
+    if (m_effectiveExpanded) {
+        overview.push_back(node("kv", {{"id", Json("effective")}, {"items", kvItems(settings)}}));
+    }
     sections.push_back(node("section", {
         {"title", Json("当前生效")},
-        {"subtitle", Json("插件这次真正用到的地址、命令行和仓库；改了设置点保存后会重新探测")},
-        {"children", Json(Json::Array {
-             node("kv", {{"id", Json("effective")}, {"items", kvItems(settings)}}),
-         })},
+        {"subtitle", Json("哪些来源开着、怎么搜；点「详情」查看实际探测到的地址与路径")},
+        {"children", Json(std::move(overview))},
     }));
 
     Json::Array siyuan;
@@ -600,15 +639,43 @@ Json Panel::windowSpec()
                                       {"variant", Json("subtle")}}));
     buttons.push_back(node("button", {{"text", Json("关闭")}, {"close", Json(true)}}));
 
+    auto tab = [](const char* id, const char* title, Json::Array body) {
+        return Json(Json::Object {
+            {"id", Json(id)},
+            {"title", Json(title)},
+            {"body", Json(std::move(body))},
+        });
+    };
+    auto only = [&sections](std::size_t index) {
+        Json::Array body;
+        body.push_back(sections[index]);
+        return body;
+    };
+    Json::Array tabs;
+    tabs.push_back(tab("overview", "当前生效", only(1)));
+    tabs.push_back(tab("siyuan", "思源笔记", only(2)));
+    tabs.push_back(tab("obsidian", "Obsidian", only(3)));
+    tabs.push_back(tab("dinox", "Dinox", only(4)));
+    tabs.push_back(tab("arcmd", "ArcMD", only(5)));
+    tabs.push_back(tab("content", "文件内容", only(6)));
+    tabs.push_back(tab("memos", "Memos", only(7)));
+    Json::Array commonBody;
+    commonBody.push_back(sections[8]);
+    commonBody.push_back(sections[0]);
+    tabs.push_back(tab("common", "通用", std::move(commonBody)));
+    tabs.push_back(tab("test", "测试连接", only(9)));
+
     return Json(Json::Object {
         {"id", Json("main")},
         {"title", Json("笔记搜索 · 设置")},
         {"subtitle", Json("tabortao.note-search " NS_VERSION)},
         {"icon", Json("ph:books")},
         {"width", Json(780)},
-        {"height", Json(1020)},
+        {"height", Json(660)},
         {"body", Json(Json::Array {
-             node("column", {{"spacing", Json(14)}, {"children", Json(std::move(sections))}}),
+             node("tabs", {{"id", Json("mainTabs")},
+                           {"current", Json("overview")},
+                           {"tabs", Json(std::move(tabs))}}),
          })},
         {"footer", Json(Json::Object {{"actions", Json(std::move(buttons))}})},
     });
@@ -621,8 +688,8 @@ void Panel::showWindow(const Json& settings)
         return;
     }
     m_settings = settings.isObject() ? settings : m_plugin.settings();
-    if (!m_values.isObject())
-        m_values = valuesOf(m_settings);
+    m_values = valuesOf(m_settings);
+    m_effectiveExpanded = false;
     m_open = true;
     const Json answer = m_plugin.openUi(windowSpec(), &m_cancel);
     // The host validates the tree (each node needs a type, depth ≤ 12, …). A
@@ -635,7 +702,11 @@ void Panel::showWindow(const Json& settings)
 
 void Panel::refreshEffective(const Json& settings)
 {
-    Json::Object patch{{"effective", Json(Json::Object {{"items", kvItems(settings)}})}};
+    Json::Object patch{
+        {"effectiveSummary", Json(Json::Object {{"items", effectiveSummaryItems(settings)}})},
+    };
+    if (m_effectiveExpanded)
+        patch.emplace("effective", Json(Json::Object {{"items", kvItems(settings)}}));
     m_plugin.updateUi(Json(Json::Object {{"id", Json("main")}, {"patch", Json(std::move(patch))}}), &m_cancel);
 }
 
@@ -689,12 +760,27 @@ void Panel::handleEvent(const Json& event)
         m_open = false;
         return;
     }
-    if (event["values"].isObject())
-        m_values = event["values"];
+    if (event["values"].isObject()) {
+        if (!m_values.isObject())
+            m_values = Json(Json::Object {});
+        for (const auto& [key, value] : event["values"].toObject())
+            m_values.set(key, value);
+    }
     if (type != "click")
         return;
 
     const std::string id = event["id"].toString();
+    if (id == "toggleEffective") {
+        m_effectiveExpanded = !m_effectiveExpanded;
+        const Json spec = windowSpec();
+        m_plugin.updateUi(Json(Json::Object {
+                              {"id", Json("main")},
+                              {"body", spec["body"]},
+                              {"values", m_values},
+                          }),
+                          &m_cancel);
+        return;
+    }
     if (id == "save") {
         const Json settings = merged(m_settings, m_values);
         m_plugin.updateSettings(writable(settings));
@@ -724,7 +810,10 @@ void Panel::handleEvent(const Json& event)
         const bool ok = text.find("✗") == std::string::npos;
         Json::Object line{{"text", Json(text)},
                           {"tone", Json(ok ? "ok" : "error")}};
-        Json::Object patch{{"testout", Json(std::move(line))}};
+        Json::Object patch{
+            {"testout", Json(std::move(line))},
+            {"mainTabs", Json(Json::Object {{"current", Json("test")}})},
+        };
         m_plugin.updateUi(Json(Json::Object {{"id", Json("main")}, {"patch", Json(std::move(patch))}}), &m_cancel);
         return;
     }

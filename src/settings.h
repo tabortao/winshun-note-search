@@ -49,6 +49,7 @@ private:
     std::thread m_thread;
     bool m_stopped = false;
     bool m_open = false;
+    bool m_effectiveExpanded = false;
     std::atomic_bool m_cancel{false};
     winshun::Json m_settings;
     winshun::Json m_values;
