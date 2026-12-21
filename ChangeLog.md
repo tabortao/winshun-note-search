@@ -16,6 +16,7 @@
 
 - Obsidian 没启动时直接显示「Obsidian 没有启动」，不再换命令重试。
 - 自测新增「渐进式结果」与「Obsidian 没启动」两个离线场景。
+- 通过 GitHub Actions 在线构建并发布 0.5.0 正式版（`tabortao.note-search-0.5.0.wsplugin`）。
 
 ## [0.4.0] - 2026-12-21
 
