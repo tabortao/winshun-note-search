@@ -18,9 +18,9 @@ std::string lower(std::string text)
 
 std::string duplicateKey(const Hit& hit)
 {
-    // Dinox has no file path (its "where" is a folder name), so two notes with
-    // the same title in the same folder are two notes, not a duplicate.
-    if (hit.source == DINOX)
+    // Dinox has no file path (its "where" is a folder name), and Memos has
+    // none either; two notes with the same title there are two notes.
+    if (hit.source == DINOX || hit.source == MEMOS)
         return {};
     const std::string title = lower(trim(hit.title));
     const std::string path = lower(trim(hit.path));

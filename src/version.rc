@@ -4,11 +4,11 @@
 // Chinese on a non-UTF-8 build machine.
 #include <windows.h>
 
-#define PLUGIN_VERSION "0.1.1"
+#define PLUGIN_VERSION "0.2.0"
 
 1 VERSIONINFO
-FILEVERSION     0,1,1,0
-PRODUCTVERSION  0,1,1,0
+FILEVERSION     0,2,0,0
+PRODUCTVERSION  0,2,0,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          VOS_NT_WINDOWS32
@@ -20,7 +20,7 @@ BEGIN
         BLOCK "080404b0"
         BEGIN
             VALUE "CompanyName",      "tabortao"
-            VALUE "FileDescription",  "Note search for WinShun (SiYuan + Obsidian + Dinox)"
+            VALUE "FileDescription",  "Note search for WinShun (SiYuan + Obsidian + Dinox + Memos)"
             VALUE "FileVersion",      PLUGIN_VERSION
             VALUE "InternalName",     "note-search"
             VALUE "LegalCopyright",   "MIT License, Copyright (c) 2026 tabortao"

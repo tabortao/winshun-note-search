@@ -6,10 +6,10 @@
     "zh": "笔记搜索",
     "en": "Note search"
   },
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": {
-    "zh": "输入 bjss / biji / notes + 关键词，同时搜思源笔记、Obsidian 和 Dinox，结果合并成一个列表，Enter 在对应软件里打开",
-    "en": "Search SiYuan, Obsidian and Dinox at once with bjss / biji / notes + words; the hits are merged into one list, Enter opens it in its own app"
+    "zh": "输入 bjss / biji / notes + 关键词，同时搜思源笔记、Obsidian、Dinox 和 Memos，结果合并成一个列表，Enter 在对应软件里打开",
+    "en": "Search SiYuan, Obsidian, Dinox and Memos at once with bjss / biji / notes + words; the hits are merged into one list, Enter opens it in its own app"
   },
   "author": "tabortao",
   "homepage": "https://github.com/tabortao/winshun-note-search",
@@ -220,6 +220,41 @@
       }
     },
     {
+      "key": "memosOn",
+      "type": "bool",
+      "title": {
+        "zh": "搜 Memos",
+        "en": "Search Memos"
+      },
+      "default": true
+    },
+    {
+      "key": "memosUrl",
+      "type": "text",
+      "title": {
+        "zh": "Memos 地址",
+        "en": "Memos address"
+      },
+      "default": "",
+      "hint": {
+        "zh": "例如 https://memos.example.com（Memos v0.24+ 的 REST API）",
+        "en": "e.g. https://memos.example.com (Memos v0.24+ REST API)"
+      }
+    },
+    {
+      "key": "memosToken",
+      "type": "text",
+      "title": {
+        "zh": "Memos 访问令牌",
+        "en": "Memos access token"
+      },
+      "default": "",
+      "hint": {
+        "zh": "在 Memos 的 设置 › 访问令牌 里生成（memos_pat_…）；会以明文存进 WinShun.ini",
+        "en": "Generated in Memos Settings › Access tokens (memos_pat_…); stored in WinShun.ini in plain text"
+      }
+    },
+    {
       "key": "maxResults",
       "type": "number",
       "title": {
@@ -265,8 +300,8 @@
         "en": "Note search"
       },
       "description": {
-        "zh": "同时搜思源笔记、Obsidian、Dinox，结果按来源分组，Enter 在对应软件里打开",
-        "en": "Search SiYuan, Obsidian and Dinox at once; grouped by source, Enter opens it in its app"
+        "zh": "同时搜思源笔记、Obsidian、Dinox、Memos，结果按来源分组，Enter 在对应软件里打开",
+        "en": "Search SiYuan, Obsidian, Dinox and Memos at once; grouped by source, Enter opens it in its app"
       },
       "icon": "ph:books",
       "hint": {
@@ -327,7 +362,7 @@
         }
       ],
       "ai": {
-        "description": "Search the user's notes in three places at once: SiYuan (思源笔记), Obsidian and Dinox. Each item is one hit; its title starts with the source tag [思源] / [Obsidian] / [Dinox] and its subtitle says where it is and when it changed. Open it in its own app with the open action."
+        "description": "Search the user's notes in four places at once: SiYuan (思源笔记), Obsidian, Dinox and Memos. Each item is one hit; its title starts with the source tag [思源] / [Obsidian] / [Dinox] / [Memos] and its subtitle says where it is and when it changed. Open it in its own app with the open action."
       }
     }
   ],

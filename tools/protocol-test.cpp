@@ -21,6 +21,7 @@
 #include "common.h"
 #include "merge.h"
 #include "sources/dinox.h"
+#include "sources/memos.h"
 #include "sources/obsidian.h"
 #include "sources/siyuan.h"
 #include "version.h"
@@ -521,6 +522,114 @@ struct HttpStub {
     std::string base() const { return "http://127.0.0.1:" + std::to_string(port); }
 };
 
+// ---------------------------------------------------------------- a fake Memos
+
+// Memos' REST API: GET /api/v1/instance/profile and GET /api/v1/memos with a
+// Bearer token. The mode decides what the search endpoint answers.
+struct MemosStub {
+    SOCKET listener = INVALID_SOCKET;
+    int port = 0;
+    std::atomic_bool stop{false};
+    std::thread thread;
+    int status = 200;
+    bool rows = true;
+    std::string lastRequest;
+
+    ~MemosStub() { close(); }
+
+    bool start()
+    {
+        WSADATA data{};
+        if (::WSAStartup(MAKEWORD(2, 2), &data) != 0)
+            return false;
+        listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listener == INVALID_SOCKET)
+            return false;
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = 0;
+        address.sin_addr.s_addr = ::htonl(0x7F000001);
+        if (::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0)
+            return false;
+        int length = sizeof address;
+        ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length);
+        port = ::ntohs(address.sin_port);
+        if (::listen(listener, 8) != 0)
+            return false;
+        thread = std::thread([this] { loop(); });
+        return true;
+    }
+
+    void loop()
+    {
+        while (!stop.load()) {
+            const SOCKET client = ::accept(listener, nullptr, nullptr);
+            if (client == INVALID_SOCKET)
+                continue;
+            if (stop.load()) {
+                ::closesocket(client);
+                break;
+            }
+            serve(client);
+            ::closesocket(client);
+        }
+    }
+
+    void serve(SOCKET client)
+    {
+        std::string request;
+        char chunk[4096];
+        for (;;) {
+            const int got = ::recv(client, chunk, sizeof chunk, 0);
+            if (got <= 0)
+                break;
+            request.append(chunk, static_cast<std::size_t>(got));
+            if (request.find("\r\n\r\n") != std::string::npos)
+                break;
+        }
+        const std::size_t lineEnd = request.find("\r\n");
+        lastRequest = request.substr(0, lineEnd == std::string::npos ? request.size() : lineEnd) + "\n" + request;
+
+        int code = 200;
+        std::string body = "{\"memos\":[]}";
+        if (request.find("GET /api/v1/instance/profile") != std::string::npos) {
+            body = "{\"version\":\"0.31.0\",\"admin\":{\"displayName\":\"Tester\"}}";
+        } else if (request.find("GET /api/v1/memos") != std::string::npos) {
+            if (status == 401) {
+                code = 401;
+                body = "{\"code\":16,\"message\":\"authentication required\"}";
+            } else if (rows) {
+                body = "{\"memos\":[{\"name\":\"memos/uid-1\",\"state\":\"NORMAL\","
+                       "\"createTime\":\"2026-12-09T01:00:00Z\",\"updateTime\":\"2026-12-11T03:30:00Z\","
+                       "\"content\":\"# 项目管理备忘\\n\\n第一条 **Memos** 内容 #工作/项目\","
+                       "\"snippet\":\"项目管理备忘 第一条\",\"tags\":[\"工作\",\"工作/项目\"],"
+                       "\"property\":{\"title\":\"\"}}," 
+                       "{\"name\":\"memos/uid-2\",\"state\":\"NORMAL\","
+                       "\"createTime\":\"2026-12-08T01:00:00Z\",\"updateTime\":\"\","
+                       "\"content\":\"旧的一条 项目管理\",\"snippet\":\"旧的一条\",\"tags\":[],"
+                       "\"property\":{\"title\":\"\"}}],\"nextPageToken\":\"\"}";
+            }
+        }
+        const std::string response = "HTTP/1.1 " + std::to_string(code)
+            + (code == 200 ? " OK" : " Unauthorized") + "\r\nContent-Type: application/json\r\nContent-Length: "
+            + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        ::send(client, response.data(), static_cast<int>(response.size()), 0);
+    }
+
+    void close()
+    {
+        stop.store(true);
+        if (listener != INVALID_SOCKET) {
+            ::closesocket(listener);
+            listener = INVALID_SOCKET;
+        }
+        if (thread.joinable())
+            thread.join();
+    }
+
+    std::string base() const { return "http://127.0.0.1:" + std::to_string(port); }
+};
+
 // ---------------------------------------------------------------- settings
 
 Json settings(std::initializer_list<std::pair<std::string, Json>> overrides = {})
@@ -540,6 +649,9 @@ Json settings(std::initializer_list<std::pair<std::string, Json>> overrides = {}
         {"dinoxApp", Json("")},
         {"dinoxCli", Json(stub)},
         {"dinoxNode", Json("")},
+        {"memosOn", Json(false)},
+        {"memosUrl", Json("")},
+        {"memosToken", Json("")},
         {"maxResults", Json(20)},
         {"sourceTimeoutMs", Json(2500)},
     });
@@ -734,10 +846,11 @@ static void scenarioManifest(const std::wstring& exe)
     check(hasFileReads(manifest), "权限里没有 files:read");
 
     const Json::Array declared = manifest["settings"].toArray();
-    check(declared.size() == 15, "设置项不是 15 个");
+    check(declared.size() == 18, "设置项不是 18 个");
     const char* wantedKeys[] = {"siyuanOn", "siyuanUrl", "siyuanToken", "siyuanWorkspace", "siyuanCli",
                                 "obsidianOn", "obsidianVault", "obsidianCli", "obsidianOutput",
-                                "dinoxOn", "dinoxApp", "dinoxCli", "dinoxNode", "maxResults",
+                                "dinoxOn", "dinoxApp", "dinoxCli", "dinoxNode",
+                                "memosOn", "memosUrl", "memosToken", "maxResults",
                                 "sourceTimeoutMs"};
     for (const char* key : wantedKeys) {
         const Json setting = settingValue(manifest, key);
@@ -748,7 +861,7 @@ static void scenarioManifest(const std::wstring& exe)
     }
     check(settingValue(manifest, "maxResults")["default"].toInt(0) == 20, "maxResults 默认不是 20");
     check(settingValue(manifest, "sourceTimeoutMs")["default"].toInt(0) == 2500, "单源超时默认不是 2500");
-    for (const char* key : {"siyuanOn", "obsidianOn", "dinoxOn"})
+    for (const char* key : {"siyuanOn", "obsidianOn", "dinoxOn", "memosOn"})
         check(settingValue(manifest, key)["default"].toBool(false), std::string(key) + " 默认不是开");
 
     const Json::Array commands = manifest["commands"].toArray();
@@ -966,14 +1079,14 @@ static void scenarioSources(const std::wstring& exe)
     for (const Json& item : items)
         std::printf("      %s | %s\n", itemText(item, "title").c_str(), itemText(item, "subtitle").c_str());
     check(sourceRows(items) == 6, "结果不是 6 条（每源 2 条）");
-    check(items.size() == 7, "末尾没有设置行");
-    if (items.size() >= 7) {
+    check(items.size() == 8, "末尾没有设置行");
+    if (items.size() >= 8) {
         check(itemText(items.front(), "title").rfind("[思源] ", 0) == 0, "第一条不是 [思源]");
         check(itemText(items[2], "title").rfind("[Obsidian] ", 0) == 0, "第三条不是 [Obsidian]");
         check(itemText(items[4], "title").rfind("[Dinox] ", 0) == 0, "第五条不是 [Dinox]");
         check(itemText(items[1], "title").rfind("[思源] ", 0) == 0, "思源没有占前两条");
         check(itemText(items[5], "title").rfind("[Dinox] ", 0) == 0, "Dinox 没有占后两条");
-        check(itemText(items[6], "title").find("设置") != std::string::npos, "最后一行不是设置入口");
+        check(itemText(items[7], "title").find("设置") != std::string::npos, "最后一行不是设置入口");
     }
     // 思源：<mark> 去掉；组内按时间倒序（2026-12-10 在 2025-01-01 之前）
     check(anyTitle(items, "[思源] 项目管理 的第一步"), "思源的命中文本里还留着 <mark>");
@@ -1008,6 +1121,73 @@ static void scenarioSources(const std::wstring& exe)
         check(text.find("项目管理") != std::string::npos, "详情里没有正文");
     }
     run.close();
+}
+
+// Memos：REST API（Bearer 令牌 + CEL filter），假的 Memos 在 127.0.0.1 上。
+static void scenarioMemos(const std::wstring& exe)
+{
+    MemosStub memos;
+    if (!memos.start()) {
+        check(false, "假 Memos 起不来");
+        return;
+    }
+    const Json value = settings({{"memosOn", Json(true)}, {"memosUrl", Json(memos.base() + "/")},
+                                 {"memosToken", Json("memos_pat_test")}, {"siyuanOn", Json(false)},
+                                 {"obsidianOn", Json(false)}, {"dinoxOn", Json(false)}});
+
+    const mm::Test probe = mm::test(value);
+    check(probe.api.ok, "Memos 测试连接失败：" + probe.api.error);
+    check(probe.api.detail.find("0.31.0") != std::string::npos, "Memos 测试连接没读到版本");
+    check(probe.api.detail.find("Tester") != std::string::npos, "Memos 测试连接没读到实例管理员名");
+
+    Run run;
+    if (!run.up(exe, value)) {
+        memos.close();
+        return;
+    }
+    if (run.query("项目管理")) {
+        const Json::Array& items = run.items();
+        check(sourceRows(items) == 2, "Memos 结果不是 2 条");
+        check(anyTitle(items, "[Memos] 项目管理备忘"), "Memos 的标题没有取正文首行/去掉 #");
+        check(anyTitle(items, "[Memos] 旧的一条 项目管理"), "Memos 第二条的标题不对");
+        check(anySubtitle(items, "工作/项目"), "Memos 的副标题里没有叶子标签");
+        const std::string req = memos.lastRequest;
+        check(req.find("Authorization: Bearer memos_pat_test") != std::string::npos,
+              "Memos 请求没有带 Bearer 令牌");
+        check(req.find("GET /api/v1/memos?pageSize=5&filter=") != std::string::npos,
+              "Memos 的请求路径或 pageSize 不对（每源上限应为 5）");
+        check(req.find("content.contains") != std::string::npos, "Memos 的 filter 里没有 content.contains");
+        check(req.find("%E9%A1%B9%E7%9B%AE%E7%AE%A1%E7%90%86") != std::string::npos,
+              "Memos 的 filter 里没有 URL 编码后的关键词");
+
+        if (!items.empty()) {
+            const Json& hit = items.front();
+            Json effects = run.action(hit, "open");
+            bool opened = false;
+            for (const Json& effect : effects["effects"].toArray())
+                opened = opened || effect["url"].toString() == memos.base() + "/memos/uid-1";
+            check(opened, "Memos 的 Enter 没有打开 <地址>/memos/<uid>");
+            effects = run.action(hit, "copyref");
+            const std::string link = effects["effects"].toArray().empty()
+                ? std::string()
+                : effects["effects"].toArray().front()["text"].toString();
+            check(link == memos.base() + "/memos/uid-1", "Shift+Enter 没有复制 Memos 链接");
+            effects = run.action(hit, "copy");
+            const std::string copied = effects["effects"].toArray().empty()
+                ? std::string()
+                : effects["effects"].toArray().front()["text"].toString();
+            check(copied.find("第一条") != std::string::npos, "Ctrl+Enter 没有复制 Memos 正文");
+        }
+    }
+
+    memos.status = 401;
+    if (run.query("项目管理")) {
+        const Json::Array& items = run.items();
+        check(sourceRows(items) == 0, "Memos 令牌错时还有结果行");
+        check(anyTitle(items, "Memos 的访问令牌不对"), "Memos 令牌错时没有说清原因");
+    }
+    run.close();
+    memos.close();
 }
 
 // 内核直接给出命中：走 API，笔记本名来自 lsNotebooks。
@@ -1088,7 +1268,7 @@ static void scenarioDashKeyword(const std::wstring& exe)
     check(args.find("siyuan: search -w ") != std::string::npos && args.find("-- -卡片") != std::string::npos,
           "思源的搜索词没有放在 -- 之后");
     check(args.find("dinox: note search --format json --limit ") != std::string::npos
-              && args.find("--limit 7 -- -卡片") != std::string::npos,
+              && args.find("--limit 5 -- -卡片") != std::string::npos,
           "dino 的搜索词没有放在 -- 之后");
     check(args.find("query=-卡片") != std::string::npos,
           "Obsidian 的搜索词不是 query=… 形式（那边用 kv，本来就不会被当成选项）");
@@ -1173,7 +1353,7 @@ static void scenarioPartial(const std::wstring& exe)
     const Json::Array& items = run.items();
     check(sourceRows(items) == 4, "一个来源失败时结果不是 4 条（思源 2 + Dinox 2）");
     check(anyTitle(items, "Obsidian 这次没搜成"), "没有 Obsidian 的失败提示行");
-    check(anyTitle(items, "已关闭") == false, "没有关掉的来源却出现了「已关闭」");
+    check(anyTitle(items, "已关闭 Obsidian") == false, "没有关掉的来源却出现了「已关闭」");
     bool failInvalid = false;
     for (const Json& item : items) {
         if (itemText(item, "title").find("Obsidian 这次没搜成") != std::string::npos)
@@ -1223,7 +1403,7 @@ static void scenarioObsidianNoMatch(const std::wstring& exe)
     check(obsidian == 0, "Obsidian 无匹配时不该有结果行");
     check(siyuan == 2 && dinox == 2, "其余两源的结果被 Obsidian 的无匹配影响了");
     check(!anyTitle(items, "Obsidian 这次没搜成"), "无匹配被当成了失败");
-    check(!anyTitle(items, "已关闭"), "无匹配不该显示成「已关闭」");
+    check(!anyTitle(items, "已关闭 Obsidian"), "无匹配不该显示成「已关闭」");
     const std::string args = stubArgs();
     int calls = 0;
     for (std::size_t at = 0; (at = args.find("obsidian: ", at)) != std::string::npos; at += 10)
@@ -1264,7 +1444,7 @@ static void scenarioEmpty(const std::wstring& exe)
     }
     const Json::Array& items = run.items();
     check(sourceRows(items) == 0, "全都空的时候还有结果行");
-    check(anyTitle(items, "三处都没有找到"), "没有「三处都没有找到」的提示");
+    check(anyTitle(items, "四处都没有找到"), "没有「四处都没有找到」的提示");
     run.close();
 }
 
@@ -1452,7 +1632,8 @@ static void scenarioSettingsWindow(const std::wstring& exe)
 
     const std::string body = arguments.dump();
     for (const char* id : {"siyuanOn", "siyuanUrl", "siyuanToken", "obsidianVault", "obsidianCli",
-                           "dinoxApp", "dinoxCli", "maxResults", "sourceTimeoutMs", "testout"})
+                           "dinoxApp", "dinoxCli", "memosOn", "memosUrl", "memosToken", "maxResults",
+                           "sourceTimeoutMs", "testout"})
         check(body.find(std::string("\"") + id + "\"") != std::string::npos,
               std::string("设置窗口里没有 ") + id);
 
@@ -1462,6 +1643,7 @@ static void scenarioSettingsWindow(const std::wstring& exe)
         {"siyuanWorkspace", Json("")}, {"siyuanCli", Json("")}, {"obsidianOn", Json(true)},
         {"obsidianVault", Json("TestVault")}, {"obsidianCli", Json("")}, {"obsidianOutput", Json("com")},
         {"dinoxOn", Json(true)}, {"dinoxApp", Json("")}, {"dinoxCli", Json("")}, {"dinoxNode", Json("")},
+        {"memosOn", Json(true)}, {"memosUrl", Json("http://127.0.0.1:1")}, {"memosToken", Json("memos_pat_x")},
         {"maxResults", Json(24)}, {"sourceTimeoutMs", Json(3000)},
     });
     run.host.event("click", "save", values);
@@ -1479,7 +1661,7 @@ static void scenarioSettingsWindow(const std::wstring& exe)
             (void)value;
             ++keys;
         }
-        check(keys == 15, "保存送回去的不是 15 个键");
+        check(keys == 18, "保存送回去的不是 18 个键");
         std::printf("      保存送出：%s\n", sent.dump().c_str());
     }
 
@@ -1535,6 +1717,7 @@ static void scenarioSettingsWindow(const std::wstring& exe)
         check(text.find("思源 · 内核 API") != std::string::npos, "测试里没有思源的 API 一行");
         check(text.find("Obsidian · CLI") != std::string::npos, "测试里没有 Obsidian 的一行");
         check(text.find("Dinox · dino") != std::string::npos, "测试里没有 Dinox 的一行");
+        check(text.find("Memos · API") != std::string::npos, "测试里没有 Memos 的一行");
         check(text.find("3.5.2") != std::string::npos, "测试没有读到 stub 的 dino 版本");
         check(text.find("1.12.7 (stub)") != std::string::npos, "测试没有读到 stub 的 Obsidian 版本");
         check(text.find("仓库 TestVault") != std::string::npos, "测试没有读到 stub 的仓库名");
@@ -1573,6 +1756,7 @@ static Json realSettings(std::initializer_list<std::pair<std::string, Json>> ove
         {"siyuanWorkspace", Json("")}, {"siyuanCli", Json("")}, {"obsidianOn", Json(true)},
         {"obsidianVault", Json("")}, {"obsidianCli", Json("")}, {"obsidianOutput", Json("auto")},
         {"dinoxOn", Json(true)}, {"dinoxApp", Json("")}, {"dinoxCli", Json("")}, {"dinoxNode", Json("")},
+        {"memosOn", Json(false)}, {"memosUrl", Json("")}, {"memosToken", Json("")},
         {"maxResults", Json(20)}, {"sourceTimeoutMs", Json(2500)},
     });
     for (const auto& [key, item] : overrides)
@@ -1715,6 +1899,43 @@ static void scenarioRealOff(const std::wstring& exe)
     }
 }
 
+// 真机 Memos：地址和令牌从环境变量 NOTESEARCH_MEMOS_URL /
+// NOTESEARCH_MEMOS_TOKEN 读（不写进仓库），--offline 跳过。
+static void scenarioMemosReal(const std::wstring& exe)
+{
+    const std::string base = winshun::utf8(ns::envDir(L"NOTESEARCH_MEMOS_URL"));
+    const std::string token = winshun::utf8(ns::envDir(L"NOTESEARCH_MEMOS_TOKEN"));
+    if (base.empty() || token.empty()) {
+        std::printf("      没有设置 NOTESEARCH_MEMOS_URL / NOTESEARCH_MEMOS_TOKEN，跳过\n");
+        return;
+    }
+    std::string keyword = winshun::utf8(ns::envDir(L"NOTESEARCH_MEMOS_KEYWORD"));
+    if (keyword.empty())
+        keyword = "截图";
+    const Json value = settings({{"memosOn", Json(true)}, {"memosUrl", Json(base)}, {"memosToken", Json(token)},
+                                 {"siyuanOn", Json(false)}, {"obsidianOn", Json(false)},
+                                 {"dinoxOn", Json(false)}});
+    const mm::Test probe = mm::test(value);
+    std::printf("      Memos 测试连接：%s %s（%lld ms）\n", probe.api.ok ? "✓" : "✗", probe.api.ok ? probe.api.detail.c_str()
+                                                                                     : probe.api.error.c_str(),
+                probe.api.ms);
+    check(probe.api.ok, "真机 Memos 测试连接失败：" + probe.api.error);
+
+    Run run;
+    if (!run.up(exe, value))
+        return;
+    if (run.query(keyword)) {
+        const Json::Array& items = run.items();
+        for (const Json& item : items) {
+            if (itemText(item, "title").rfind("[Memos] ", 0) == 0)
+                std::printf("      %s | %s\n", itemText(item, "title").c_str(), itemText(item, "subtitle").c_str());
+        }
+        check(sourceRows(items) > 0, "真机 Memos 没有搜到任何结果");
+        check(!anyTitle(items, "Memos 这次没搜成"), "真机 Memos 报了失败");
+    }
+    run.close();
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
@@ -1764,6 +1985,7 @@ int main(int argc, char** argv)
     run("dash-keyword", scenarioDashKeyword, exe);
     run("local-token", scenarioLocalToken, exe);
     run("cache-threads", scenarioCacheThreads, exe);
+    run("memos", scenarioMemos, exe);
     run("kernel", scenarioKernel, exe);
     run("kernel-zero", scenarioKernelZero, exe);
     run("obsidian-nomatch", scenarioObsidianNoMatch, exe);
@@ -1778,6 +2000,7 @@ int main(int argc, char** argv)
         run("real", scenarioReal, exe);
         run("real-nomatch", scenarioRealNoMatch, exe);
         run("real-off", scenarioRealOff, exe);
+        run("memos-real", scenarioMemosReal, exe);
     } else {
         std::printf("  real（本机三源）跳过：--offline\n");
     }

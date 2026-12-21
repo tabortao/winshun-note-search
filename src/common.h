@@ -22,15 +22,16 @@
 
 namespace ns {
 
-// The three sources, in the order the merged list shows them.
+// The four sources, in the order the merged list shows them.
 constexpr const char* SIYUAN = "siyuan";
 constexpr const char* OBSIDIAN = "obsidian";
 constexpr const char* DINOX = "dinox";
+constexpr const char* MEMOS = "memos";
 
 // What Enter / Ctrl+Enter / Shift+Enter do depends on the source, so a row
 // carries the little it needs instead of a pointer to the source's internals.
 struct Hit {
-    std::string source;  // ns::SIYUAN / ns::OBSIDIAN / ns::DINOX
+    std::string source;  // ns::SIYUAN / ns::OBSIDIAN / ns::DINOX / ns::MEMOS
     std::string id;      // block id, vault-relative path, note id
     std::string title;   // the matched text, highlights removed
     std::string subtitle; // 文档/仓库 · 笔记本/文件夹 · 更新时间
@@ -111,14 +112,18 @@ std::wstring quoteArg(const std::wstring& arg);
 bool runCapture(const std::wstring& exe, const std::vector<std::wstring>& args, int timeoutMs,
                 std::string& stdoutText, std::string& stderrText, DWORD& exitCode, std::string& why);
 
-// ---- HTTP (WinHTTP, for SiYuan's kernel only) ---------------------------------
+// ---- HTTP (WinHTTP, for SiYuan's kernel and Memos) ----------------------------
 
 struct HttpResponse {
     int status = 0;
     std::string body;
 };
+// SiYuan's kernel: JSON POST with `Authorization: Token`.
 bool httpPost(const std::string& url, const std::string& payload, const std::string& token, int timeoutMs,
               HttpResponse& out, std::string& why);
+// Memos: GET with `Authorization: Bearer`.
+bool httpGet(const std::string& url, const std::string& token, int timeoutMs, HttpResponse& out,
+             std::string& why);
 // Is anything accepting connections there? Dead ports fail at once instead of
 // costing the HTTP client a connect timeout on every keystroke.
 bool tcpAccept(const std::string& host, int port, int timeoutMs);

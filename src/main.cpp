@@ -1,8 +1,8 @@
 // 笔记搜索 —— Win顺 插件（C++，常驻）。
 //
-// 输入 `bjss 关键词`（或 `biji`、`notes`）同时搜思源笔记、Obsidian 和 Dinox，
-// 结果合并成一个列表，按来源分组：Enter 在对应软件里打开，Ctrl+Enter 复制正文，
-// Shift+Enter 复制引用链接。
+// 输入 `bjss 关键词`（或 `biji`、`notes`）同时搜思源笔记、Obsidian、Dinox
+// 和 Memos，结果合并成一个列表，按来源分组：Enter 在对应软件里打开，
+// Ctrl+Enter 复制正文，Shift+Enter 复制引用链接。
 //
 // `bjss` 是「笔记搜索」的拼音首字母；`biji` 和 `notes` 是另外两个写法。原来的
 // `note` / `笔记` 已经被别的插件占了（Obsidian 快速笔记），所以没有用。
@@ -26,6 +26,7 @@
 
 #include "common.h"
 #include "dinox.h"
+#include "memos.h"
 #include "merge.h"
 #include "obsidian.h"
 #include "settings.h"
@@ -40,7 +41,7 @@ const char* ICON = "ph:books";
 const char* WARN = "ph:warning";
 const char* GEAR = "ph:gear";
 
-// The three sources in the order the merged list shows them.
+// The four sources in the order the merged list shows them.
 struct SourceDef {
     const char* key;
     const char* label;
@@ -51,6 +52,7 @@ const SourceDef kSources[] = {
     {ns::SIYUAN, "思源", "siyuanOn"},
     {ns::OBSIDIAN, "Obsidian", "obsidianOn"},
     {ns::DINOX, "Dinox", "dinoxOn"},
+    {ns::MEMOS, "Memos", "memosOn"},
 };
 
 const SourceDef& defOf(const std::string& key)
@@ -86,7 +88,7 @@ winshun::Item hint(const std::string& title, const std::string& subtitle = {})
 winshun::Item settingsRow(const std::string& subtitle = {})
 {
     return winshun::Item("setup", "笔记搜索 · 设置",
-                         subtitle.empty() ? "三个来源的开关、地址、条数、测试连接" : subtitle)
+                         subtitle.empty() ? "四个来源的开关、地址、条数、测试连接" : subtitle)
         .withIcon(GEAR)
         .withPreview("Enter 打开设置窗口；也可以在任意一行上右键 › 设置")
         .withActions({{"settings", "设置", "Enter"}})
@@ -141,11 +143,11 @@ int maxResultsOf(const winshun::Json& settings, int hostLimit)
     return std::max(1, std::min(wanted, hostLimit));
 }
 
-// Each source gets about a third of the rows, so one chatty source cannot push
-// the other two out of the list.
+// Each source gets about a fourth of the rows, so one chatty source cannot push
+// the other three out of the list.
 int perSourceLimit(int maxResults)
 {
-    return std::max(3, (maxResults + 2) / 3);
+    return std::max(3, (maxResults + 3) / 4);
 }
 
 int timeoutOf(const winshun::Json& settings)
@@ -158,8 +160,8 @@ std::string previewOf(const ns::Hit& hit)
     std::string preview;
     if (!hit.extra.empty())
         preview = hit.extra + "\n\n";
-    preview += "来源：" + std::string(defOf(hit.source).label) + "（" + (hit.backend == "api" ? "内核 API" : "命令行")
-        + "）";
+    const std::string backend = hit.backend != "api" ? "命令行" : (hit.source == ns::SIYUAN ? "内核 API" : "API");
+    preview += "来源：" + std::string(defOf(hit.source).label) + "（" + backend + "）";
     if (!hit.doc.empty())
         preview += "\n文档：" + hit.doc;
     if (!hit.path.empty() && hit.path != hit.doc)
@@ -207,13 +209,13 @@ protected:
         const winshun::Json& settings = this->settings();
         const std::string keyword = keywordOf(q);
         if (keyword.empty())
-            return {hint("搜索三处笔记：先打关键词", "例如 bjss 项目管理、biji 周报、notes学习")};
+            return {hint("搜索四处笔记：先打关键词", "例如 bjss 项目管理、biji 周报、notes学习")};
 
         const int maxResults = maxResultsOf(settings, q.limit);
         const int perSource = perSourceLimit(maxResults);
         const int timeoutMs = timeoutOf(settings);
 
-        std::array<ns::Outcome, 3> outcomes;
+        std::array<ns::Outcome, 4> outcomes;
         std::vector<std::thread> workers;
         for (std::size_t i = 0; i < std::size(kSources); ++i) {
             ns::Outcome& outcome = outcomes[i];
@@ -223,12 +225,13 @@ protected:
             if (!outcome.enabled)
                 continue;
             // One thread per source: the total time is the slowest source, not
-            // the sum of the three.
+            // the sum of the four.
             workers.emplace_back([&outcome, &settings, &keyword, perSource, timeoutMs, def] {
                 switch (def.key[0]) {
                 case 's': outcome = sy::search(settings, keyword, perSource, timeoutMs); break;
                 case 'o': outcome = ob::search(settings, keyword, perSource, timeoutMs); break;
-                default: outcome = dx::search(settings, keyword, perSource, timeoutMs); break;
+                case 'd': outcome = dx::search(settings, keyword, perSource, timeoutMs); break;
+                default: outcome = mm::search(settings, keyword, perSource, timeoutMs); break;
                 }
                 outcome.enabled = true;
             });
@@ -303,7 +306,7 @@ protected:
 
         if (hits.empty()) {
             if (!anyFailed)
-                items.push_back(hint("「" + keyword + "」三处都没有找到", "换个词再试，或者先在那三个软件里确认这条笔记存在"));
+                items.push_back(hint("「" + keyword + "」四处都没有找到", "换个词再试，或者先在对应的软件里确认这条笔记存在"));
         }
         items.push_back(settingsRow(anyFailed || anyDisabled ? "修好来源、打开关掉的来源、改条数和超时" : ""));
         return items;
@@ -358,6 +361,8 @@ protected:
                     reference = "((" + id + "))";
                 else if (source == ns::OBSIDIAN)
                     reference = ob::wikiRef(data["path"].toString());
+                else if (source == ns::MEMOS)
+                    reference = mm::memoUrl(mm::baseOf(settings()), id);
                 else
                     reference = "dinoxapp://note/details/" + id;
             }
@@ -384,6 +389,13 @@ protected:
             return {winshun::effect::openUrl("obsidian://open?vault=" + urlEscape(vault) + "&file="
                                              + urlEscape(data["path"].toString())),
                     winshun::effect::hide()};
+        }
+
+        if (source == ns::MEMOS) {
+            std::string url = data["ref"].toString();
+            if (url.empty())
+                url = mm::memoUrl(mm::baseOf(settings()), id);
+            return {winshun::effect::openUrl(url), winshun::effect::hide()};
         }
 
         // Dinox: the protocol when it is registered, else the app itself with

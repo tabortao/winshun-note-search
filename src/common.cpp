@@ -704,8 +704,10 @@ bool onFixedDrive(const std::wstring& path)
     return ::GetDriveTypeW(root.c_str()) == DRIVE_FIXED;
 }
 
-bool httpPost(const std::string& url, const std::string& payload, const std::string& token, int timeoutMs,
-              HttpResponse& out, std::string& why)
+namespace {
+
+bool httpRequest(const wchar_t* method, const std::string& url, const std::string* payload,
+                 const std::wstring& authorization, int timeoutMs, HttpResponse& out, std::string& why)
 {
     HINTERNET sessionHandle = session();
     if (!sessionHandle) {
@@ -728,7 +730,7 @@ bool httpPost(const std::string& url, const std::string& payload, const std::str
         why = "connect failed";
         return false;
     }
-    HINTERNET request = ::WinHttpOpenRequest(connect, L"POST", winshun::wide(path).c_str(), nullptr,
+    HINTERNET request = ::WinHttpOpenRequest(connect, method, winshun::wide(path).c_str(), nullptr,
                                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                              secure ? WINHTTP_FLAG_SECURE : 0);
     if (!request) {
@@ -738,14 +740,16 @@ bool httpPost(const std::string& url, const std::string& payload, const std::str
     }
     ::WinHttpSetTimeouts(request, 1200, 600, timeoutMs, timeoutMs);
 
-    std::wstring headers = L"Content-Type: application/json\r\nAccept: application/json\r\n";
-    if (!token.empty())
-        headers += L"Authorization: Token " + winshun::wide(token) + L"\r\n";
+    std::wstring headers = L"Accept: application/json\r\n";
+    if (payload)
+        headers += L"Content-Type: application/json\r\n";
+    if (!authorization.empty())
+        headers += authorization + L"\r\n";
 
+    const DWORD bodySize = payload ? static_cast<DWORD>(payload->size()) : 0;
     const BOOL sent = ::WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()),
-                                           const_cast<char*>(payload.data()),
-                                           static_cast<DWORD>(payload.size()),
-                                           static_cast<DWORD>(payload.size()), 0);
+                                           payload ? const_cast<char*>(payload->data()) : nullptr, bodySize,
+                                           bodySize, 0);
     if (!sent || !::WinHttpReceiveResponse(request, nullptr)) {
         why = "network error " + std::to_string(::GetLastError());
         ::WinHttpCloseHandle(request);
@@ -774,6 +778,22 @@ bool httpPost(const std::string& url, const std::string& payload, const std::str
     ::WinHttpCloseHandle(request);
     ::WinHttpCloseHandle(connect);
     return true;
+}
+
+} // namespace
+
+bool httpPost(const std::string& url, const std::string& payload, const std::string& token, int timeoutMs,
+              HttpResponse& out, std::string& why)
+{
+    const std::wstring auth = token.empty() ? std::wstring() : L"Authorization: Token " + winshun::wide(token);
+    return httpRequest(L"POST", url, &payload, auth, timeoutMs, out, why);
+}
+
+bool httpGet(const std::string& url, const std::string& token, int timeoutMs, HttpResponse& out,
+             std::string& why)
+{
+    const std::wstring auth = token.empty() ? std::wstring() : L"Authorization: Bearer " + winshun::wide(token);
+    return httpRequest(L"GET", url, nullptr, auth, timeoutMs, out, why);
 }
 
 } // namespace ns

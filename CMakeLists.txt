@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(tabortao_note_search VERSION 0.1.1 LANGUAGES CXX RC)
+project(tabortao_note_search VERSION 0.2.0 LANGUAGES CXX RC)
 
 set(PROJECT_AUTHOR "tabortao")
 set(PROJECT_HOMEPAGE "https://github.com/tabortao/winshun-note-search")
@@ -37,7 +37,8 @@ add_library(note_core STATIC
     src/settings.cpp
     src/sources/siyuan.cpp
     src/sources/obsidian.cpp
-    src/sources/dinox.cpp)
+    src/sources/dinox.cpp
+    src/sources/memos.cpp)
 target_include_directories(note_core PUBLIC src src/sources third_party)
 target_link_libraries(note_core PUBLIC winhttp ws2_32)
 
