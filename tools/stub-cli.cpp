@@ -5,7 +5,7 @@
 // environment variable NOTESEARCH_TEST_STUB:
 //
 //     {"siyuan":"ok|empty|junk|fail|slow", "obsidian":"ok|empty|junk|fail|slow|nomatch",
-//      "dinox":…, "arcmd":"ok|empty|junk|fail|slow|nomatch"}
+//      "dinox":…, "arcmd":"ok|empty|junk|fail|slow|nomatch", "content":"ok|empty|junk|fail|slow|nomatch"}
 //
 // All three sources find their "CLI" through their own setting (siyuanCli /
 // obsidianCli / dinoxCli), so no real note app is needed. Every call is also
@@ -98,6 +98,8 @@ int wmain(int argc, wchar_t** argv)
         source = "siyuan";
     else if (is(0, "note") || is(0, "--version") || is(0, "meta"))
         source = "dinox";
+    else if (is(0, "grep") || (is(0, "status") && args.size() > 1 && args[1] == "--json"))
+        source = "content";
     else if (is(0, "status") || is(0, "spaces")
              || (args.size() > 1 && args[0].rfind("space=", 0) == 0
                  && (args[1] == "search" || args[1] == "open" || args[1] == "read" || args[1] == "status"
@@ -150,6 +152,31 @@ int wmain(int argc, wchar_t** argv)
             return 0;
         }
         say(kSiyuanBlocks);
+        return 0;
+    }
+
+    if (source == "content") {
+        if (is(0, "status")) {
+            if (mode == "fail") {
+                oops("ws: not connected");
+                return 2;
+            }
+            say(R"({"connected":true,"version":"0.99.14","content_index":{"enabled":true,"files":1,"local":true,"pending":0}})");
+            return 0;
+        }
+        if (mode == "fail") {
+            oops("ws: 内容索引没有开启\n");
+            return 2;
+        }
+        if (mode == "junk") {
+            say("not json");
+            return 0;
+        }
+        if (mode == "empty" || mode == "nomatch") {
+            say("[]");
+            return 1;
+        }
+        say(R"([{"location":{"kind":"line","line":12},"modified":"2026-12-10T08:30:00+08:00","path":"C:\\Temp\\docs\\项目计划.md","score":54,"snippet":"# 项目计划\n- 项目管理的第一步"},{"location":{"kind":"page","number":3},"modified":"2026-12-09T10:00:00+08:00","path":"C:\\Temp\\docs\\报告.pdf","score":40,"snippet":"关于项目管理的说明"}])");
         return 0;
     }
 

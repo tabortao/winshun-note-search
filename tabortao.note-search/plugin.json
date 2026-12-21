@@ -6,10 +6,10 @@
     "zh": "笔记搜索",
     "en": "Note search"
   },
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": {
-    "zh": "输入 bjss / biji / notes + 关键词，同时搜思源笔记、Obsidian、Dinox、ArcMD 和 Memos，结果合并成一个列表，Enter 在对应软件里打开",
-    "en": "Search SiYuan, Obsidian, Dinox, ArcMD and Memos at once with bjss / biji / notes + words; the hits are merged into one list, Enter opens it in its own app"
+    "zh": "输入 bjss / biji / notes + 关键词，同时搜思源笔记、Obsidian、Dinox、ArcMD、Win顺搜索范围里的本地文件内容和 Memos；结果里直接展示文件内容片段与位置，合并成一个列表，Enter 在对应软件里打开",
+    "en": "Search SiYuan, Obsidian, Dinox, ArcMD, local file contents from your WinShun search scope and Memos at once with bjss / biji / notes + words; file hits show their content snippet and location in one merged list, Enter opens in its app"
   },
   "author": "tabortao",
   "homepage": "https://github.com/tabortao/winshun-note-search",
@@ -255,6 +255,28 @@
       }
     },
     {
+      "key": "contentOn",
+      "type": "bool",
+      "title": {
+        "zh": "搜本地文件内容",
+        "en": "Search local file contents"
+      },
+      "default": true
+    },
+    {
+      "key": "contentCli",
+      "type": "text",
+      "title": {
+        "zh": "ws.exe 路径",
+        "en": "ws.exe path"
+      },
+      "default": "",
+      "hint": {
+        "zh": "留空自动找 Win顺 安装目录的 bin\\ws.exe；搜索范围复用 Win顺 设置 › 搜索范围 › 文件内容",
+        "en": "Empty auto-detects bin\\ws.exe under the WinShun install folder; reuses WinShun Settings › Search scope › File contents"
+      }
+    },
+    {
       "key": "memosOn",
       "type": "bool",
       "title": {
@@ -335,8 +357,8 @@
         "en": "Note search"
       },
       "description": {
-        "zh": "同时搜思源笔记、Obsidian、Dinox、ArcMD、Memos，结果按来源分组，Enter 在对应软件里打开",
-        "en": "Search SiYuan, Obsidian, Dinox, ArcMD and Memos at once; grouped by source, Enter opens it in its app"
+        "zh": "同时搜思源笔记、Obsidian、Dinox、ArcMD、Win顺搜索范围里的本地文件内容、Memos，结果按来源分组（文件内容带片断与行号/页码），Enter 在对应软件里打开",
+        "en": "Search SiYuan, Obsidian, Dinox, ArcMD, local file contents from the WinShun search scope and Memos at once; grouped by source with file snippets and line/page, Enter opens it in its app"
       },
       "icon": "ph:books",
       "hint": {
@@ -397,7 +419,7 @@
         }
       ],
       "ai": {
-        "description": "Search the user's notes in five places at once: SiYuan (思源笔记), Obsidian, Dinox, ArcMD and Memos. Each item is one hit; its title starts with the source tag [思源] / [Obsidian] / [Dinox] / [ArcMD] / [Memos] and its subtitle says where it is and when it changed. Open it in its own app with the open action."
+        "description": "Search the user's notes and local file contents in six places at once: SiYuan (思源笔记), Obsidian, Dinox, ArcMD, WinShun's own local file-content search scope (文件内容, reusing the folders configured in WinShun Settings › Search scope › File contents) and Memos. Each item is one hit; its title starts with the source tag [思源] / [Obsidian] / [Dinox] / [ArcMD] / [文件内容] / [Memos], its subtitle says where it is and when it changed, and file-content hits display a content snippet with line or page. Open it in its own app with the open action."
       }
     }
   ],

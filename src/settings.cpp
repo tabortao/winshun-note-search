@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "arcmd.h"
+#include "content.h"
 #include "dinox.h"
 #include "memos.h"
 #include "obsidian.h"
@@ -32,6 +33,8 @@ const char* K_DINOX_NODE = "dinoxNode";
 const char* K_ARCMD_ON = "arcmdOn";
 const char* K_ARCMD_CLI = "arcmdCli";
 const char* K_ARCMD_SPACE = "arcmdSpace";
+const char* K_CONTENT_ON = "contentOn";
+const char* K_CONTENT_CLI = "contentCli";
 const char* K_MEMOS_ON = "memosOn";
 const char* K_MEMOS_URL = "memosUrl";
 const char* K_MEMOS_TOKEN = "memosToken";
@@ -63,6 +66,8 @@ const Field kFields[] = {
     {K_ARCMD_ON, Field::Kind::Bool},
     {K_ARCMD_CLI, Field::Kind::Text},
     {K_ARCMD_SPACE, Field::Kind::Text},
+    {K_CONTENT_ON, Field::Kind::Bool},
+    {K_CONTENT_CLI, Field::Kind::Text},
     {K_MEMOS_ON, Field::Kind::Bool},
     {K_MEMOS_URL, Field::Kind::Text},
     {K_MEMOS_TOKEN, Field::Kind::Text},
@@ -251,6 +256,7 @@ Json kvItems(const Json& settings)
                                    + " · Obsidian " + onOff(ns::settingBool(settings, K_OBSIDIAN_ON, true))
                                    + " · Dinox " + onOff(ns::settingBool(settings, K_DINOX_ON, true))
                                    + " · ArcMD " + onOff(ns::settingBool(settings, K_ARCMD_ON, true))
+                                   + " · 文件内容 " + onOff(ns::settingBool(settings, K_CONTENT_ON, true))
                                    + " · Memos " + onOff(ns::settingBool(settings, K_MEMOS_ON, true)),
                                "default")));
     if (sy.hasBase()) {
@@ -286,6 +292,9 @@ Json kvItems(const Json& settings)
     const std::string arcmdSpace = ns::trim(ns::settingText(settings, K_ARCMD_SPACE));
     items.push_back(Json(kvAdd("ArcMD 空间", arcmdSpace.empty() ? std::string("全部（留空）") : arcmdSpace,
                                "muted")));
+    const std::string contentCli = fc::cliDisplay(settings);
+    items.push_back(Json(kvAdd("Win顺 内容 ws.exe", contentCli.empty() ? std::string("没有找到") : contentCli,
+                               contentCli.empty() ? "warn" : "default")));
     const std::string memosBase = mm::baseOf(settings);
     items.push_back(Json(kvAdd("Memos 地址", memosBase.empty() ? "没有填（关闭或不搜）" : memosBase,
                                memosBase.empty() ? "warn" : "ok")));
@@ -382,7 +391,7 @@ Json Panel::windowSpec()
         {"children", Json(Json::Array {
              node("text", {{"id", Json("usage")},
                            {"selectable", Json(true)},
-                           {"text", Json("触发词：bjss 项目管理、biji 项目管理、notes 项目管理；也可以不带空格：bjss项目管理、biji项目管理、notes项目管理。五处同时查，结果按来源分组；Enter 在对应软件里打开，Ctrl+Enter 复制正文，Shift+Enter 复制引用链接。单个来源连不上时其余照常显示。")}}),
+                           {"text", Json("触发词：bjss 项目管理、biji 项目管理、notes 项目管理；也可以不带空格：bjss项目管理、biji项目管理、notes项目管理。六处同时查，结果按来源分组；Enter 在对应软件里打开，Ctrl+Enter 复制正文，Shift+Enter 复制引用链接。单个来源连不上时其余照常显示。")}}),
          })},
     }));
 
@@ -397,7 +406,7 @@ Json Panel::windowSpec()
     Json::Array siyuan;
     siyuan.push_back(node("toggle", {{"id", Json(K_SIYUAN_ON)},
                                      {"label", Json("搜思源笔记")},
-                                     {"description", Json("关掉就只有 Obsidian、Dinox、ArcMD 和 Memos")},
+                                     {"description", Json("关掉就只有 Obsidian、Dinox、ArcMD、文件内容和 Memos")},
                                      {"value", Json(ns::settingBool(settings, K_SIYUAN_ON, true))}}));
     siyuan.push_back(node("input", {{"id", Json(K_SIYUAN_URL)},
                                     {"label", Json("内核地址")},
@@ -502,6 +511,21 @@ Json Panel::windowSpec()
         {"children", Json(std::move(arcmd))},
     }));
 
+    Json::Array contentSection;
+    contentSection.push_back(node("toggle", {{"id", Json(K_CONTENT_ON)},
+                                             {"label", Json("搜 Win顺 本地文件内容")},
+                                             {"description", Json("复用 Win顺 设置 › 搜索范围 › 文件内容 里的本地内容搜索范围，走 ws.exe grep --json")},
+                                             {"value", Json(ns::settingBool(settings, K_CONTENT_ON, true))}}));
+    contentSection.push_back(node("input", {{"id", Json(K_CONTENT_CLI)},
+                                            {"label", Json("ws.exe 路径")},
+                                            {"description", Json("留空自动找 Win顺 安装目录的 bin\\ws.exe（含注册表 InstallLocation 与 PATH）")},
+                                            {"placeholder", Json("…\\WinShun\\bin\\ws.exe")},
+                                            {"value", Json(ns::settingText(settings, K_CONTENT_CLI))}}));
+    sections.push_back(node("section", {
+        {"title", Json("文件内容（Win顺 搜索范围）")},
+        {"children", Json(std::move(contentSection))},
+    }));
+
     Json::Array memos;
     memos.push_back(node("toggle", {{"id", Json(K_MEMOS_ON)},
                                     {"label", Json("搜 Memos")},
@@ -525,7 +549,7 @@ Json Panel::windowSpec()
     Json::Array common;
     common.push_back(node("slider", {{"id", Json(K_MAX_RESULTS)},
                                      {"label", Json("最多显示几条")},
-                                     {"description", Json("6–60，按来源五等分（每源约五分之一），也受 Win顺 每屏上限约束")},
+                                     {"description", Json("6–60，按来源六等分（每源约六分之一），也受 Win顺 每屏上限约束")},
                                      {"min", Json(6)},
                                      {"max", Json(60)},
                                      {"step", Json(3)},
@@ -534,7 +558,7 @@ Json Panel::windowSpec()
                                      {"value", Json(ns::settingInt(settings, K_MAX_RESULTS, 20))}}));
     common.push_back(node("slider", {{"id", Json(K_TIMEOUT)},
                                      {"label", Json("单源超时")},
-                                     {"description", Json("五个来源并行查，每个最多等这么久；总耗时约等于最慢的一个")},
+                                     {"description", Json("六个来源并行查，每个最多等这么久；总耗时约等于最慢的一个")},
                                      {"min", Json(500)},
                                      {"max", Json(10000)},
                                      {"step", Json(500)},
@@ -557,7 +581,7 @@ Json Panel::windowSpec()
                            {"text", Json("还没测过：点下面的「测试连接」")}}),
              node("text", {{"variant", Json("caption")},
                            {"tone", Json("faint")},
-                           {"text", Json("思源验内核与命令行；Obsidian 验 CLI 与仓库；Dinox 验 dino 与本地库；ArcMD 验 CLI；Memos 验地址与令牌。各报 ✓/✗ 与耗时。")}}),
+                           {"text", Json("思源验内核与命令行；Obsidian 验 CLI 与仓库；Dinox 验 dino 与本地库；ArcMD 验 CLI；文件内容验 ws.exe 与内容索引；Memos 验地址与令牌。各报 ✓/✗ 与耗时。")}}),
          })},
     }));
 
@@ -582,7 +606,7 @@ Json Panel::windowSpec()
         {"subtitle", Json("tabortao.note-search " NS_VERSION)},
         {"icon", Json("ph:books")},
         {"width", Json(780)},
-        {"height", Json(980)},
+        {"height", Json(1020)},
         {"body", Json(Json::Array {
              node("column", {{"spacing", Json(14)}, {"children", Json(std::move(sections))}}),
          })},
@@ -648,6 +672,10 @@ std::string Panel::testText()
 
     const ac::Test arcmdTest = ac::test(settings);
     text += "\n" + line("ArcMD · CLI", arcmdTest.api.ok, arcmdTest.api.ms, arcmdTest.api.detail, arcmdTest.api.error);
+
+    const fc::Test contentTest = fc::test(settings);
+    text += "\n" + line("文件内容 · ws", contentTest.api.ok, contentTest.api.ms, contentTest.api.detail,
+                        contentTest.api.error);
 
     const mm::Test memosTest = mm::test(settings);
     text += "\n" + line("Memos · API", memosTest.api.ok, memosTest.api.ms, memosTest.api.detail, memosTest.api.error);
