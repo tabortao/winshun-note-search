@@ -18,6 +18,7 @@
 - 结果按来源分组顺序变为思源 → Obsidian → Dinox → ArcMD → 文件内容 → Memos，每源上限改为按六等分。
 - 命令说明、插件描述、设置窗口文案、README 和使用说明同步补充「搜索并展示 Win顺 搜索范围里的文件内容」。
 - 使用说明与插件 README 补充 `Alt+P` 打开 Win顺 预览窗查看结果正文。
+- 通过 GitHub Actions 在线构建并发布 0.4.0 正式版（`tabortao.note-search-0.4.0.wsplugin`）。
 
 ## [0.3.0] - 2026-12-21
 
